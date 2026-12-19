@@ -28,3 +28,20 @@ Alternatively, a single `changes: "none" | "reversible" | "irreversible"` mirror
 **Evidence.** `streamable-http.mdx` lines ~656–672 (fallback); 2025-11-25 transport for session termination via `DELETE`. UAPG `Uapg.Discovery.Probes.mcp_at/2` records `session_id` and currently does not close it.
 
 **Proposal.** One sentence in the Backward Compatibility section: a client that falls back to `initialize` only to discover a server SHOULD terminate the session (HTTP `DELETE` with `Mcp-Session-Id`) when done. Or point discovery-only clients at Server Cards (SEP-2127), which need no session.
+
+## MCP-3: saying that a tool asks its own user, and proving the answer — `draft`
+
+**Problem.** On a phone, the MCP server is often the app itself (the MCP Kotlin and Swift SDKs run there; see docs/research.md, "모바일 확장 조사"), and the app asks the person holding the phone before it acts: Android AppFunctions leave confirmation to the app, App Intents have `requestConfirmation`. The client (an agent elsewhere) cannot see that. It either asks for approval a second time, or trusts that the server asked, with nothing to show for it later. `ToolAnnotations` describes what a tool does, not who confirms it, and a tool result carries no record of a confirmation.
+
+**Evidence.**
+
+- `upstream/mcp/schema/2026-07-28/schema.ts`, `ToolAnnotations`: four behaviour hints, nothing about confirmation by the server's own user.
+- Elicitation lets a server ask the *client's* user; it does not cover a server that has its own user interface and its own person.
+- UAPG Mobile Extension draft 0.2 (`spec/mobile/README.md` §3 `confirmation`, §8.2): the card says `confirmation: "device"`, and the device returns a receipt signed with a key bound at pairing, over the invocation id, a hash of the exact arguments, and the decision. The reference gateway refuses a completion without it and stores it with the task (`Uapg.Mobile.Hub`, `Uapg.Mobile.Proof`).
+
+**Proposal.** Two optional, independent pieces:
+
+- `ToolAnnotations.serverConfirmsHint?: boolean` — the server asks its own user before making changes. A client MAY then skip its own prompt for non-destructive tools. Hint, not a guarantee, like the others.
+- A reserved `_meta` key on `CallToolResult`, e.g. `io.modelcontextprotocol/confirmation`, holding a compact JWS (`typ: "uapg-receipt+jwt"` shape: `{callId, argumentsHash, decision, iat}`) signed with a key the client learned out of band or from the server's identity. Canonical-JSON SHA-256 for `argumentsHash`, so both sides can recompute it.
+
+**Open questions.** Which key: a per-server key published with a Server Card, or a per-session key? Whether a hash-of-arguments definition belongs in core or an extension. Whether the hint invites clients to skip prompts they should keep (a hostile server can claim anything; the receipt is what makes the claim checkable).

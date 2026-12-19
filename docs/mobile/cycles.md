@@ -109,4 +109,73 @@ Android 에뮬레이터는 쓰지 않았다(필수 아님). 실제 AppFunctions 
 
 ## 사이클 2 → v0.3.0
 
-(위 개선 목록으로 시작)
+### 기획
+
+사이클 1 개선 목록 1–8을 요구로 삼았다.
+
+| # | 요구 | 쓰임 |
+|---|---|---|
+| R8 | 기기 키에 묶인 요청: 토큰만 훔쳐서는 기기를 흉내 낼 수 없다 | 토큰 탈취(개선 1) |
+| R9 | 폰에서 사람이 승인했다는, 검증 가능한 기록 | 감사, 분쟁(개선 2) |
+| R10 | 페어링 실패 제한을 요청 주소별로 | 남의 페어링을 막는 공격(개선 3) |
+| R11 | 앱·앱 안 에이전트 → 게이트웨이 에이전트(llm-os) 대화 | U5(개선 4) |
+| R12 | 웹사이트에서 찾은 "링크 열기"와 카드의 앱 안 에이전트를 페어링된 기기로 실행 | 개선 5 |
+| R13 | 실제 모바일 쪽 예제와, 언어가 다른 두 구현의 종단 시험 | U7(개선 6) |
+| R14 | 같은 `input_required`를 다시 보내면 질문만 바꾼다 | 개선 7 |
+| R15 | MCP 쪽 업스트림 제안 초안 | 개선 8 |
+
+### 설계
+
+명세 draft 0.2(`spec/mobile/README.md`). 카드 형식은 그대로(`uapgMobile: "0.1"`)이고 전송만 늘렸다. 키 없는 0.1 기기는 그대로 동작한다.
+
+| 결정 | 근거 |
+|---|---|
+| 요청 증명은 DPoP(RFC 9449) 모양 + `bh`(본문 해시) | 새 형식을 만들지 않는다. DPoP는 본문을 묶지 않아 `bh`만 더했다 |
+| ES256(raw `r‖s`)과 EdDSA | Android Keystore·Secure Enclave는 P-256, 순수 소프트웨어 구현은 Ed25519가 쉽다. OTP `:crypto`로 둘 다 검증 |
+| `jti` 재사용 캐시는 `iat` 허용 범위(±60초) 동안만 | 메모리 한도가 시간 창으로 정해진다 |
+| 영수증 `{invocationId, argumentsHash, decision, iat}` | 사람이 "어떤 인자에" 동의했는지까지 묶는다. 인자 해시는 정렬된 키의 정규 JSON SHA-256(Dart와 Elixir가 같은 값을 낸다) |
+| `confirmation: device` 함수를 키 있는 기기가 완료하려면 `approved` 영수증 필수 | 앱이 "사용자가 승인했다"고 말만 하는 것을 막는다 |
+| `agent.send`는 동기 응답, 대화 기록은 기기가 들고 온다(최대 20개) | 게이트웨이에 대화 상태를 두지 않는다 |
+| llm-os 연결은 OpenAI 호환 `POST /v1/chat/completions` 어댑터, API 키는 환경 변수 이름만 설정 | 비밀값이 설정·로그에 남지 않는다 |
+| `open-link:<host>`는 그 호스트에 대해 `verified`인 앱만, 경로 제한 | 열린 리다이렉트·다른 호스트로 새는 링크 방지 |
+| `agent:<id>`와 `open-link`는 효과 "알 수 없음" → 게이트웨이 승인 | 코어 HITL 규칙 그대로 |
+
+### 구현
+
+- `Uapg.Mobile.Proof`: JWK 공개키 정리, RFC 7638 지문, 정규 JSON·인자 해시, 요청 증명·영수증 검증, 시험용 서명·키 생성.
+- `Uapg.Mobile.Hub`: 페어링에 `publicKey`, 주소별 실패 기록(전체 상한은 그 10배), `use_jti/3`, 호출에 `argumentsHash`·`confirmation`·`receipt`, `open-link`·`agent:` 대상, 영수증 검사, 반복 `input_required`.
+- `Uapg.Mobile.Plug`: `DPoP` 헤더 검사(`public_url` 옵션), `mobile/agent.list`·`mobile/agent.send`, 오류 -32006·-32007.
+- `Uapg.Mobile.Agent`(behaviour)와 `Uapg.Mobile.Agent.OpenAICompat`(llm-os).
+- 예제 `examples/mobile/`: 순수 Dart 패키지 `uapg_bridge`(페어링, Ed25519 키, 요청 증명, 영수증, 폴링 루프, 에이전트 대화), Flutter 앱 `notes_app`(페어링 화면, 확인 대화상자, 메모, 에이전트 채팅), 개발용 게이트웨이 `dev_gateway.exs`, 종단 시험 스크립트 `e2e.sh`·`device_e2e.sh`.
+
+### 시험
+
+- `mix test`: 75개 통과(사이클 1의 56개 + 증명·영수증·주소별 제한·링크·에이전트·종단 v2). RFC 8037 지문 시험 벡터 포함.
+- `dart test`(uapg_bridge): 7개 통과. 정규 JSON·인자 해시·서명은 Elixir가 만든 값과 비교한다.
+- `flutter analyze`, `flutter test` 통과, `flutter build apk --debug` 성공.
+- `examples/mobile/e2e.sh`: Elixir 게이트웨이 ↔ Dart 브리지 실제 HTTP. 키로 묶인 페어링 → 카드 알림 → 호출 → 영수증과 함께 완료(`noteId`), 에이전트 대화(OpenAI 호환 스텁 서버) 통과.
+- `examples/mobile/device_e2e.sh`: Android 에뮬레이터(API 33)에서 Flutter 앱 통합 시험이 호스트의 게이트웨이와 페어링하고 호출을 처리하는 것까지 통과.
+
+### 점검
+
+명세와 구현: 명세 §6·§8.2를 구현에 맞춰 썼다(`DPoP` 헤더, `bh`, `jti` 길이 8–128, 영수증 최대 10분, `approved`는 `working`·`completed`와만, `declined`는 `rejected`와만). 카드 버전은 올리지 않았다.
+
+보안(고친 것):
+
+- 페어링에서 존재하지 않는 코드 검사 중 `not nil`이 예외를 던져 허브가 죽을 수 있었다 → `!`로 고쳤다.
+- 서명 검증에 잘못된 키·서명을 넣으면 `:crypto`가 예외를 던졌다 → 검증 실패로 돌린다.
+- Dart 쪽 `htu`에 빈 `?#`가 붙어 증명이 틀렸다 → scheme·authority·path로 만든다.
+- 브리지는 서명 전에 `argumentsHash`를 다시 계산해, 게이트웨이가 보여 준 인자와 다른 인자에 서명하지 않는다.
+
+남은 한계: 키는 앱이 아니라 키를 증명한다(루팅된 폰, 바뀐 브리지). 앱 증명(Play Integrity, App Attest)은 하지 않았다. 예제 Dart 브리지는 키를 메모리에만 두며, 실제 앱은 Keystore/Secure Enclave에 두어야 한다.
+
+업스트림과의 정합: 요청 증명은 RFC 9449 모양 그대로에 클레임 하나만 더했다. 에이전트 메시지는 A2A 메시지 모양(`role`, `parts[].text`). MCP-3(서버 쪽 사용자 확인 힌트, 서명된 확인 기록) 초안을 `docs/upstream-proposals/mcp.md`에 적었다.
+
+남은 문제(사이클 3 개선 목록):
+
+1. 앱 증명(Play Integrity, App Attest)을 페어링에 선택적으로.
+2. 키 교체·재페어링(기기 id 유지).
+3. 푸시로 깨우기(FCM/APNs) — 푸시 자격 증명이 필요해 이 저장소에서는 만들지 않는다.
+4. `agent.send` 스트리밍.
+5. iOS 쪽 실제 App Intents 연결 예제와 시뮬레이터 시험.
+6. 웹사이트에서 내려받는 카드 서명(JWS).

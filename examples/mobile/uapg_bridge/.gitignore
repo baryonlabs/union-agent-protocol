@@ -1,0 +1,3 @@
+.dart_tool/
+# A library package: the app that uses it pins versions.
+pubspec.lock

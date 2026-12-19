@@ -11,7 +11,7 @@
 
 | 파일 | 항목 | 상태 |
 |---|---|---|
-| [mcp.md](mcp.md) | MCP-1 되돌릴 수 있음(reversibility) 힌트, MCP-2 레거시 프로브 세션 정리 | draft |
+| [mcp.md](mcp.md) | MCP-1 되돌릴 수 있음(reversibility) 힌트, MCP-2 레거시 프로브 세션 정리, MCP-3 서버 쪽 사용자 확인 힌트와 서명된 확인 기록 | draft |
 | [a2a.md](a2a.md) | A2A-1 AgentSkill 입력·출력 스키마, A2A-2 AgentSkill 부작용 힌트, A2A-3 웹훅을 못 여는 클라이언트(모바일)의 작업 갱신 | draft |
 | [ag-ui.md](ag-ui.md) | AGUI-1 interrupt 핵심 reason `auth_required` | draft |
 | [poppy.md](poppy.md) | POPPY-1 README 버전 표기, POPPY-2 scope_hints ↔ MCP 힌트 대응표 | draft |

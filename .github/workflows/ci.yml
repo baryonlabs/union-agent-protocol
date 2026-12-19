@@ -34,4 +34,31 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck scripts/*.sh
+      - run: shellcheck scripts/*.sh examples/mobile/*.sh
+
+  # The Dart bridge example, and the Elixir gateway and the Dart bridge
+  # talking over real HTTP (examples/mobile/e2e.sh).
+  mobile-bridge:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18"
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ hashFiles('mix.lock') }}
+      - run: mix deps.get
+      - working-directory: examples/mobile/uapg_bridge
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
+      - run: examples/mobile/e2e.sh
