@@ -24,10 +24,27 @@ defmodule Uapg.Mobile.Hub do
   """
   use GenServer
 
-  alias Uapg.Mobile.{AppCard, Links, Normalize, Schema}
+  alias Uapg.Mobile.{AppCard, Links, Normalize, Proof, Schema}
   alias Uapg.Model.{UnionCapability, UnionTask}
 
   @code_alphabet ~c"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+  # Arguments of an "agent:<id>" invocation: one A2A-style message.
+  @message_schema %{
+    "type" => "object",
+    "properties" => %{
+      "message" => %{
+        "type" => "object",
+        "properties" => %{
+          "role" => %{"enum" => ["user", "agent"]},
+          "parts" => %{"type" => "array", "minItems" => 1, "maxItems" => 32}
+        },
+        "required" => ["parts"]
+      }
+    },
+    "required" => ["message"],
+    "additionalProperties" => false
+  }
 
   # --- client API ----------------------------------------------------------
 
@@ -42,18 +59,37 @@ defmodule Uapg.Mobile.Hub do
   @spec create_pairing(GenServer.server()) :: {:ok, String.t()}
   def create_pairing(hub), do: GenServer.call(hub, :create_pairing)
 
-  @doc "Redeem a pairing code. Returns the device id and its bearer token (shown once)."
-  @spec pair(GenServer.server(), String.t(), map()) ::
-          {:ok, %{device_id: String.t(), token: String.t()}}
-          | {:error, :invalid_code | :rate_limited}
-  def pair(hub, code, device_info), do: GenServer.call(hub, {:pair, code, device_info})
+  @doc """
+  Redeem a pairing code. Returns the device id and its bearer token (shown
+  once). If `device_info["publicKey"]` is a supported JWK (ES256 P-256 or
+  Ed25519), the device is key-bound: every later request must carry a proof
+  signed with it (`Uapg.Mobile.Proof`). `peer` (e.g. the client address)
+  scopes the failed-attempt limit.
+  """
+  @spec pair(GenServer.server(), String.t(), map(), term()) ::
+          {:ok, %{device_id: String.t(), token: String.t(), key_bound: boolean()}}
+          | {:error, :invalid_code | :rate_limited | :unsupported_key}
+  def pair(hub, code, device_info, peer \\ nil),
+    do: GenServer.call(hub, {:pair, code, device_info, peer})
 
+  @doc "The device a token belongs to, and its public JWK if it is key-bound."
   @spec authenticate(GenServer.server(), String.t()) ::
-          {:ok, String.t()} | {:error, :unauthorized}
+          {:ok, String.t(), map() | nil} | {:error, :unauthorized}
   def authenticate(hub, token) when is_binary(token),
     do: GenServer.call(hub, {:auth, hash(token)})
 
   def authenticate(_hub, _), do: {:error, :unauthorized}
+
+  @doc """
+  Record a request proof's `jti` for a key-bound device; a `jti` seen
+  within the proof window is a replay.
+  """
+  @spec use_jti(GenServer.server(), String.t(), String.t()) :: :ok | {:error, :replayed}
+  def use_jti(hub, device_id, jti), do: GenServer.call(hub, {:use_jti, device_id, jti})
+
+  @doc "The verified approval receipt the device sent for an invocation, if any."
+  @spec receipt(GenServer.server(), String.t()) :: {:ok, map() | nil} | {:error, :not_found}
+  def receipt(hub, invocation_id), do: GenServer.call(hub, {:receipt, invocation_id})
 
   @doc "Store verified cards for a device (see `Uapg.Mobile.announce/4`). Replaces by app ref."
   @spec put_cards(GenServer.server(), String.t(), [{AppCard.t(), Links.trust()}]) ::
@@ -130,7 +166,7 @@ defmodule Uapg.Mobile.Hub do
        max_failures: Keyword.get(opts, :max_failed_pairings, 10),
        retention: Keyword.get(opts, :retention_ms, 600_000),
        pairings: %{},
-       failures: [],
+       failures: %{},
        devices: %{},
        tokens: %{},
        invs: %{},
@@ -153,24 +189,44 @@ defmodule Uapg.Mobile.Hub do
     {:reply, {:ok, code}, %{s | pairings: pairings}}
   end
 
-  def handle_call({:pair, code, info}, _from, s) do
+  def handle_call({:pair, code, info, peer}, _from, s) do
     t = now()
-    failures = Enum.filter(s.failures, &(&1 > t - 60_000))
+
+    failures =
+      for {p, ts} <- s.failures,
+          recent = Enum.filter(ts, &(&1 > t - 60_000)),
+          recent != [],
+          into: %{},
+          do: {p, recent}
+
+    mine = Map.get(failures, peer, [])
+    total = failures |> Map.values() |> Enum.map(&length/1) |> Enum.sum()
     key = code |> to_string() |> String.upcase() |> String.replace(~r/[\s-]/, "") |> hash()
+    jwk = Map.get(info, "publicKey")
 
     cond do
-      length(failures) >= s.max_failures ->
+      # Per peer, and a looser cap for the whole gateway.
+      length(mine) >= s.max_failures or total >= s.max_failures * 10 ->
         {:reply, {:error, :rate_limited}, %{s | failures: failures}}
 
-      (exp = s.pairings[key]) && exp > t ->
+      !(s.pairings[key] && s.pairings[key] > t) ->
+        {:reply, {:error, :invalid_code}, %{s | failures: Map.put(failures, peer, [t | mine])}}
+
+      jwk != nil and match?({:error, _}, Proof.public_jwk(jwk)) ->
+        {:reply, {:error, :unsupported_key}, %{s | failures: failures}}
+
+      true ->
         id = "dev_" <> rand(12)
         token = rand(32)
+        jwk = if jwk, do: elem(Proof.public_jwk(jwk), 1)
 
         device = %{
           id: id,
           name: info |> Map.get("name", "") |> to_string() |> String.slice(0, 100),
           platform: Map.get(info, "platform"),
           token_hash: hash(token),
+          jwk: jwk,
+          jtis: %{},
           cards: %{}
         }
 
@@ -182,17 +238,39 @@ defmodule Uapg.Mobile.Hub do
             failures: failures
         }
 
-        {:reply, {:ok, %{device_id: id, token: token}}, s}
+        {:reply, {:ok, %{device_id: id, token: token, key_bound: jwk != nil}}, s}
+    end
+  end
 
-      true ->
-        {:reply, {:error, :invalid_code}, %{s | failures: [t | failures]}}
+  def handle_call({:use_jti, device_id, jti}, _from, s) do
+    case s.devices[device_id] do
+      nil ->
+        {:reply, {:error, :replayed}, s}
+
+      d ->
+        t = now()
+        # Proofs are accepted for +-60 s, so remembering jtis for 2 min covers the window.
+        jtis = Map.reject(d.jtis, fn {_, exp} -> exp <= t end)
+
+        if Map.has_key?(jtis, jti) do
+          {:reply, {:error, :replayed}, put_in(s.devices[device_id].jtis, jtis)}
+        else
+          {:reply, :ok, put_in(s.devices[device_id].jtis, Map.put(jtis, jti, t + 120_000))}
+        end
+    end
+  end
+
+  def handle_call({:receipt, id}, _from, s) do
+    case s.invs[id] do
+      nil -> {:reply, {:error, :not_found}, s}
+      inv -> {:reply, {:ok, inv.receipt}, s}
     end
   end
 
   def handle_call({:auth, token_hash}, _from, s) do
     case s.tokens[token_hash] do
       nil -> {:reply, {:error, :unauthorized}, s}
-      id -> {:reply, {:ok, id}, s}
+      id -> {:reply, {:ok, id, s.devices[id].jwk}, s}
     end
   end
 
@@ -237,11 +315,8 @@ defmodule Uapg.Mobile.Hub do
     with {:ok, d} <- fetch(s.devices, device_id, :unknown_device),
          [app_ref, fid] <- String.split(cap_id, "#", parts: 2),
          {:ok, {card, trust}} <- fetch(d.cards, app_ref, :unknown_capability),
-         %AppCard.Func{} = f <- AppCard.function(card, fid) || {:error, :unknown_capability},
          args = args || %{},
-         :ok <- validate(f.input_schema, args),
-         {:ok, url} <- link_url(f.binding, args, card, trust) do
-      cap = Normalize.capability(card, f, "device:" <> device_id)
+         {:ok, cap, url} <- target(card, trust, fid, args, device_id) do
       task = UnionTask.new(protocol: :uapg_mobile)
       ttl = Keyword.get(opts, :ttl_ms, s.inv_ttl)
       approved = Keyword.get(opts, :approved, false)
@@ -252,6 +327,9 @@ defmodule Uapg.Mobile.Hub do
         app_ref: app_ref,
         function: fid,
         args: args,
+        args_hash: Proof.arguments_hash(args),
+        confirmation: get_in(cap.source.native, [:confirmation]) || :none,
+        receipt: nil,
         url: url,
         deadline: DateTime.add(DateTime.utc_now(), ttl, :millisecond),
         delivered: false,
@@ -349,7 +427,10 @@ defmodule Uapg.Mobile.Hub do
   def handle_call({:update, device_id, id, status, payload}, _from, s) do
     with {:ok, inv} <- fetch(s.invs, id, :unknown_invocation),
          true <- inv.device_id == device_id || {:error, :unknown_invocation},
-         true <- inv.delivered || {:error, :invalid_transition} do
+         true <- inv.delivered || {:error, :invalid_transition},
+         {:ok, receipt} <- check_receipt(s.devices[device_id], inv, status, payload) do
+      inv = if receipt, do: %{inv | receipt: receipt}, else: inv
+      s = put_in(s.invs[id], inv)
       {reply, s} = apply_status(s, id, inv, status, payload)
       {:reply, reply, s}
     else
@@ -447,12 +528,103 @@ defmodule Uapg.Mobile.Hub do
 
   defp validate(_schema, _args), do: {:error, {:invalid_arguments, [{"", {:type, "object"}}]}}
 
+  # What an invocation runs: a declared function, "open-link:<host>" (open a
+  # URL of a verified domain in the app, §4.1), or "agent:<id>" (a message to
+  # an agent the card declares, §6.5). Returns the capability and the URL a
+  # deeplink resolves to.
+  defp target(card, trust, "open-link:" <> host, args, device_id) do
+    with true <- (trust == :verified and host in card.domains) || {:error, :unverified_link},
+         %{"path" => "/" <> _ = path} <- args,
+         false <- String.starts_with?(path, "//") or String.contains?(path, ["\\", "\n", "\r"]),
+         [cap | _] <-
+           Enum.filter(
+             Normalize.link_capabilities(host, link_docs(card, host)),
+             &(&1.source.native.app_ref == card.app_ref)
+           ) do
+      {:ok, %{cap | source: %{cap.source | endpoint: "device:" <> device_id}},
+       "https://" <> host <> path}
+    else
+      {:error, _} = e -> e
+      _ -> {:error, {:invalid_arguments, [{"/path", :invalid}]}}
+    end
+  end
+
+  defp target(card, _trust, "agent:" <> agent_id, args, device_id) do
+    with %{} = agent <-
+           Enum.find(card.agents, &(&1["id"] == agent_id)) || {:error, :unknown_capability},
+         :ok <- validate(@message_schema, args) do
+      cap = %UnionCapability{
+        id: card.app_ref <> "#agent:" <> agent_id,
+        name: agent_id,
+        description: Map.get(agent, "description", ""),
+        input_schema: @message_schema,
+        changes: :unknown,
+        tags: ["mobile", "agent"],
+        source: %{protocol: :uapg_mobile, endpoint: "device:" <> device_id, native: %{}}
+      }
+
+      {:ok, cap, nil}
+    end
+  end
+
+  defp target(card, trust, fid, args, device_id) do
+    with %AppCard.Func{} = f <- AppCard.function(card, fid) || {:error, :unknown_capability},
+         :ok <- validate(f.input_schema, args),
+         {:ok, url} <- link_url(f.binding, args, card, trust) do
+      cap = Normalize.capability(card, f, "device:" <> device_id)
+      {:ok, update_in(cap.source.native, &Map.put(&1, :confirmation, f.confirmation)), url}
+    end
+  end
+
+  # The app is already verified for `host`; describe it as a link document would.
+  defp link_docs(%AppCard{platform: :android} = c, _host) do
+    %{
+      assetlinks: [
+        %{
+          "relation" => ["delegate_permission/common.handle_all_urls"],
+          "target" => %{"namespace" => "android_app", "package_name" => c.app_id}
+        }
+      ]
+    }
+  end
+
+  defp link_docs(%AppCard{platform: :ios} = c, _host),
+    do: %{aasa: %{"applinks" => %{"details" => [%{"appIDs" => [c.app_id]}]}}}
+
   # A deeplink may only open a host the card's app is verified for (§8.1).
   defp link_url({:deeplink, template}, args, card, :verified),
     do: Links.expand(template, args, card.domains)
 
   defp link_url({:deeplink, _}, _args, _card, _trust), do: {:error, :unverified_link}
   defp link_url(_binding, _args, _card, _trust), do: {:ok, nil}
+
+  # Draft 0.2 §8.2: a key-bound device that ran a `confirmation: device`
+  # function reports the user's decision as a receipt signed with its key.
+  # Completing such a function needs an "approved" receipt; any receipt sent
+  # must verify and match the status.
+  defp check_receipt(device, inv, status, payload) do
+    receipt = payload["receipt"]
+    needs = device.jwk != nil and inv.confirmation == :device and status == "completed"
+
+    cond do
+      is_nil(receipt) and needs and is_nil(inv.receipt) ->
+        {:error, :receipt_required}
+
+      is_nil(receipt) ->
+        {:ok, nil}
+
+      is_nil(device.jwk) ->
+        {:error, :receipt_without_key}
+
+      true ->
+        case Proof.verify_receipt(receipt, device.jwk, inv.task.id, inv.args_hash) do
+          {:ok, :approved, claims} when status in ["working", "completed"] -> {:ok, claims}
+          {:ok, :declined, claims} when status == "rejected" -> {:ok, claims}
+          {:ok, _, _} -> {:error, :receipt_mismatch}
+          {:error, why} -> {:error, {:bad_receipt, why}}
+        end
+    end
+  end
 
   defp apply_status(s, id, inv, status, payload) do
     case status do
@@ -482,6 +654,18 @@ defmodule Uapg.Mobile.Hub do
 
   defp transition(s, _id, %{task: %{state: st} = t}, st, _meta) when st == :running,
     do: {{:ok, t}, s}
+
+  # Asking the user again only replaces what the task waits for.
+  defp transition(
+         s,
+         id,
+         %{task: %{state: :waiting_user, waiting: %{approval: :device}} = t} = inv,
+         :waiting_user,
+         meta
+       ) do
+    t = %{t | waiting: meta}
+    {{:ok, t}, put_in(s.invs[id], %{inv | task: t})}
+  end
 
   defp transition(s, id, inv, to, meta) do
     case UnionTask.transition(inv.task, to, meta) do
@@ -553,7 +737,9 @@ defmodule Uapg.Mobile.Hub do
       "function" => inv.function,
       "arguments" => inv.args,
       "deadline" => DateTime.to_iso8601(inv.deadline),
-      "approvedBy" => inv.approved_by
+      "approvedBy" => inv.approved_by,
+      "argumentsHash" => inv.args_hash,
+      "confirmation" => Atom.to_string(inv.confirmation)
     }
     |> then(fn m -> if inv.url, do: Map.put(m, "url", inv.url), else: m end)
   end

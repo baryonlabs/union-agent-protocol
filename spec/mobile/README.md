@@ -1,6 +1,6 @@
-# UAPG Mobile Extension (draft 0.1)
+# UAPG Mobile Extension (draft 0.2)
 
-Status: **draft**, proposed by the UAPG project. Not adopted by any upstream protocol. Version string on the wire: `"0.1"`.
+Status: **draft**, proposed by the UAPG project. Not adopted by any upstream protocol. The Mobile App Card format is unchanged from draft 0.1 and keeps `uapgMobile: "0.1"`; draft 0.2 adds device-bound proofs, approval receipts, agent messages and link/agent invocations to the transport (§6, §8). A 0.1 device (bearer token only, no key) still works against a 0.2 gateway.
 
 This document specifies how mobile apps, the agents installed in them, and agents elsewhere (on-device, remote, or an agent OS such as llm-os) reach each other through a UAPG gateway, reusing what apps already register with their platform: Android AppFunctions, iOS App Intents, and verified links (Digital Asset Links, associated domains).
 
@@ -193,7 +193,7 @@ From there the existing converters apply, so a phone's function is also an MCP t
 
 JSON-RPC 2.0 over HTTPS `POST {gateway}/uapg/mobile/rpc`, `Content-Type: application/json`. One request per HTTP request. The device always initiates.
 
-Authentication (0.1): `Authorization: Bearer <device token>` on every method except `mobile/pair`. Draft 0.2 replaces bearer tokens with device-bound proofs (§8.2).
+Authentication: `Authorization: Bearer <device token>` on every method except `mobile/pair`. A device that sent a `publicKey` at pairing ("key-bound") MUST also send a `DPoP` header carrying a request proof (§8.2) on every authenticated request; the gateway rejects a key-bound device's request without a valid, unused proof with -32001. A token alone is then useless to a thief.
 
 Errors use JSON-RPC error objects. Codes:
 
@@ -204,6 +204,8 @@ Errors use JSON-RPC error objects. Codes:
 | -32003 | card rejected (see `data.reasons`) |
 | -32004 | unknown invocation, or not this device's |
 | -32005 | invalid status transition |
+| -32006 | agent failed or unknown (`mobile/agent.send`) |
+| -32007 | approval receipt required, invalid, or not matching the reported status (§8.2) |
 | -32602 | invalid params (JSON-RPC) |
 
 ### 6.1 `mobile/pair`
@@ -212,11 +214,14 @@ The gateway owner creates a one-time pairing code (shown as text or QR in the ga
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"mobile/pair",
- "params":{"code":"K7M2-QX9P","device":{"name":"Pixel 9","platform":"android"}}}
-→ {"jsonrpc":"2.0","id":1,"result":{"deviceId":"dev_...","token":"...","pollWaitMs":25000}}
+ "params":{"code":"K7M2-QX9P","device":{"name":"Pixel 9","platform":"android"},
+  "publicKey":{"kty":"OKP","crv":"Ed25519","x":"..."}}}
+→ {"jsonrpc":"2.0","id":1,"result":{"deviceId":"dev_...","token":"...","keyBound":true,"pollWaitMs":25000}}
 ```
 
-Codes are single use, expire (default 10 minutes), are case-insensitive and ignore dashes and spaces, and are kept and looked up only as SHA-256 hashes. The token is shown once; the gateway stores only its SHA-256.
+`publicKey` (OPTIONAL, draft 0.2) is a public JWK: `EC` `P-256` (ES256; Android Keystore, Secure Enclave) or `OKP` `Ed25519` (EdDSA). Private members (`d`) MUST NOT be sent; a gateway keeps only the public members. `keyBound` tells the device whether the gateway bound the token to that key.
+
+Codes are single use, expire (default 10 minutes), are case-insensitive and ignore dashes and spaces, and are kept and looked up only as SHA-256 hashes. The token is shown once; the gateway stores only its SHA-256. Failed attempts are limited per peer address, with a higher gateway-wide cap (§8.1).
 
 ### 6.2 `mobile/announce`
 
@@ -228,18 +233,29 @@ Codes are single use, expire (default 10 minutes), are case-insensitive and igno
 
 ```json
 {"invocationId":"inv_...","appRef":"android:com.example.notes","function":"createNote",
- "arguments":{"title":"Milk"},"deadline":"2026-12-19T13:00:00Z","approvedBy":"gateway"}
+ "arguments":{"title":"Milk"},"argumentsHash":"3q2-...","confirmation":"device",
+ "deadline":"2026-12-19T13:00:00Z","approvedBy":"gateway"}
 ```
 
-`url` is present for `deeplink` bindings: the expanded, checked URL the bridge opens. `approvedBy` is `null` when no approval was needed. A bridge MUST NOT run an invocation after its `deadline`, and MUST NOT run one for a function its card does not declare.
+`url` is present for `deeplink` bindings and `open-link` invocations: the expanded, checked URL the bridge opens. `argumentsHash` (draft 0.2) is base64url SHA-256 of the canonical JSON of `arguments` (object keys sorted by code point, no whitespace, JSON string escaping); the bridge MUST recompute it before signing a receipt. `confirmation` is the card's value for the function (`none` or `device`).
+
+Besides the functions in the card, draft 0.2 lets an agent invoke two derived targets on a paired device:
+
+- `open-link:<host>` with `{"path": "/..."}`: open `https://<host><path>` in the app. Allowed only when the app's trust for that host is `verified` (§4.3). `path` MUST start with `/`, MUST NOT start with `//`, and MUST NOT contain `\`, CR or LF. Effects are unknown, so the gateway's approval applies.
+- `agent:<id>` with a message (`{"role":"user","parts":[{"text":"..."}]}`): deliver a message to an agent the card lists in `agents`. Effects are unknown, so the gateway's approval applies. `approvedBy` is `null` when no approval was needed. A bridge MUST NOT run an invocation after its `deadline`, and MUST NOT run one for a function its card does not declare.
 
 ### 6.4 `mobile/update`
 
-`params: {"invocationId", "status", "result"?, "error"?, "message"?}` with `status` one of `working`, `input_required`, `completed`, `failed`, `rejected`. `result` is the function's output (JSON); `error` is `{"code", "message"}`; `message` is what the app asks the user (for `input_required`).
+`params: {"invocationId", "status", "result"?, "error"?, "message"?, "receipt"?}` with `status` one of `working`, `input_required`, `completed`, `failed`, `rejected`. `result` is the function's output (JSON); `error` is `{"code", "message"}`; `message` is what the app asks the user (for `input_required`); `receipt` (draft 0.2) is the signed approval receipt (§8.2). A key-bound device that completes a `confirmation: "device"` invocation MUST include an `approved` receipt (in this update, or in an earlier `working` update for the same invocation). An `approved` receipt may accompany `working` or `completed`, a `declined` one only `rejected`; a device without a key MUST NOT send receipts. Otherwise the gateway answers -32007 and the invocation stays as it was.
 
 ### 6.5 Agent messages (draft 0.2)
 
-`mobile/agent.send` lets an on-device agent or the app send a message to a gateway agent (`params: {"agent", "message": {"role":"user","parts":[{"text":"..."}]}}`), and receive the reply as an invocation-like task. Specified in 0.2.
+The other direction: the app, or an agent inside it, talks to an agent the gateway hosts (for example an llm-os model).
+
+- `mobile/agent.list` → `result: {"agents": [{"id", "description"}]}`.
+- `mobile/agent.send` with `params: {"agent", "message", "contextId"?, "history"?}`. `message` is an A2A-shaped message, `{"role":"user","parts":[{"text":"..."}]}`; at least one text part is required. `history` is earlier messages of the same conversation, which the device keeps (a gateway uses at most the last 20). → `result: {"message": {"role":"agent","parts":[{"text":"..."}]}, "contextId"}`. An unknown agent, or one that fails, gives -32006.
+
+The reply is synchronous: one request, one answer. A gateway agent that needs to call back into the device does so with an ordinary invocation, which goes through the same approval rules. The reference gateway's agent adapter speaks the OpenAI-compatible `POST /v1/chat/completions` that llm-os exposes.
 
 ### 6.6 `mobile/bye`
 
@@ -310,9 +326,9 @@ sequenceDiagram
 
 ## 8. Security
 
-### 8.1 Rules for 0.1
+### 8.1 Base rules
 
-- Pairing codes: at least 40 bits of entropy, single use, short expiry, stored hashed; failed pairing attempts are rate limited (the reference implementation: 10 per minute per gateway).
+- Pairing codes: at least 40 bits of entropy, single use, short expiry, stored hashed; failed pairing attempts are rate limited per peer address, with a gateway-wide cap (the reference implementation: 10 per minute per peer, 100 per minute in total).
 - Device tokens: 256-bit random, stored hashed, revocable (`mobile/bye`, or by the owner).
 - A gateway only invokes functions that the invoking device announced, with arguments that validate against `inputSchema` (type, `required`, `properties`, `enum`, `additionalProperties: false` at minimum).
 - One device cannot read, update or cancel another device's invocations.
@@ -320,11 +336,39 @@ sequenceDiagram
 - Results of `personalData` functions are not logged by the gateway.
 - Every invocation has a deadline (default 2 minutes); the bridge drops expired ones. Finished invocations are kept for a bounded time (reference: 10 minutes), and a device holds a bounded number of polls.
 
-### 8.2 Planned for 0.2
+### 8.2 Device keys (draft 0.2)
 
-- **Device-bound proofs** instead of bearer tokens: at pairing the device sends a public key (ES256 from Android Keystore / Secure Enclave, or EdDSA); each request carries a JWS over method, URL, time and body hash, with replay protection (`jti`, short `iat` window). A stolen token alone is then useless.
-- **Signed approval receipts**: when the user confirms on the phone, the bridge signs `{invocationId, argumentsHash, decision}` with the device key, so the gateway (and an audit log) can tell a person approved, not just that the app said so.
-- **App attestation** (Play Integrity, App Attest) as an optional extra claim at pairing.
+**Request proofs.** A key-bound device sends `DPoP: <compact JWS>` on every authenticated request. The proof follows OAuth DPoP ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)) with one added claim:
+
+| Part | Value |
+|---|---|
+| header `typ` | `dpop+jwt` |
+| header `alg` | `ES256` (signature is raw `r‖s`, 64 bytes) or `EdDSA` |
+| header `jwk` | the public key sent at pairing; MUST equal it |
+| `htm` | `POST` |
+| `htu` | the RPC URL without query and fragment, as the gateway is reached (a gateway behind a proxy is configured with its public URL) |
+| `iat` | seconds; within ±60 s of the gateway's clock |
+| `jti` | 8 to 128 characters, unique; the gateway remembers used values for the `iat` window and rejects a repeat |
+| `ath` | base64url SHA-256 of the bearer token |
+| `bh` | base64url SHA-256 of the exact HTTP request body (UAPG addition, so a proof cannot be moved to another body) |
+
+**Approval receipts.** When a function has `confirmation: "device"`, the bridge asks the user before running it and signs the answer with the same key: a compact JWS with header `typ: "uapg-receipt+jwt"` and claims `{invocationId, argumentsHash, decision: "approved"|"declined", iat}`. The gateway checks the signature against the device's key, that `invocationId` and `argumentsHash` match the invocation it queued, that `iat` is no older than 10 minutes, and that `decision` agrees with the status reported. It keeps the verified receipt with the invocation, so an audit log shows that a person on that device approved those exact arguments, not just that the app said so.
+
+What this does not give: it proves the key, not the app. A rooted phone or a modified bridge holding the key can sign anything. App attestation (Play Integrity, App Attest) as an extra claim at pairing remains future work.
+
+```mermaid
+sequenceDiagram
+  participant B as Bridge (key in Keystore / Secure Enclave)
+  participant H as Gateway hub
+  B->>H: mobile/pair {code, publicKey}
+  H-->>B: {token, keyBound: true}
+  B->>H: mobile/poll + Authorization: Bearer t + DPoP: proof(htm, htu, ath, bh, jti)
+  H->>H: verify signature, key, ath, bh, iat window, jti unused
+  H-->>B: invocation {arguments, argumentsHash, confirmation: device}
+  B->>B: ask user; recompute argumentsHash
+  B->>H: mobile/update completed + receipt{invocationId, argumentsHash, decision: approved}
+  H->>H: verify receipt, store with task
+```
 
 ## 9. Relation to existing protocols
 
@@ -338,3 +382,5 @@ sequenceDiagram
 - Push wake-up (FCM/APNs) so a bridge need not poll while the app is in the background. Needs push credentials, which this project does not create.
 - Whether a gateway on the device should speak to AppFunctions directly when it is itself a privileged assistant.
 - Card signing (JWS, as AI Catalog supports) for cards served from websites.
+- Key rotation and re-pairing without losing the device id.
+- Streaming agent replies (`mobile/agent.send` is synchronous in 0.2).

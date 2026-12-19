@@ -37,7 +37,7 @@ defmodule Uapg.Mobile.HubTest do
     typed = code |> String.downcase() |> String.replace("-", " ")
     assert {:ok, %{device_id: dev, token: token}} = Hub.pair(hub, typed, %{"name" => "Pixel"})
     assert {:error, :invalid_code} = Hub.pair(hub, code, %{})
-    assert {:ok, ^dev} = Hub.authenticate(hub, token)
+    assert {:ok, ^dev, nil} = Hub.authenticate(hub, token)
     assert {:error, :unauthorized} = Hub.authenticate(hub, token <> "x")
     assert :ok = Hub.bye(hub, dev)
     assert {:error, :unauthorized} = Hub.authenticate(hub, token)
