@@ -218,3 +218,45 @@ flowchart LR
     SYNC --> RES --> CODE
     CODE -->|"명세 빈틈 · 모호함 · 최적화"| PROP --> OWNER --> ISSUE --> UP
 ```
+
+## 6. 모바일 확장
+
+명세는 [spec/mobile/README.md](../spec/mobile/README.md)(UAPG Mobile Extension 초안), 조사는 [research.md "모바일 확장 조사"](research.md#모바일-확장-조사-2단계), 사이클 기록은 [mobile/cycles.md](mobile/cycles.md).
+
+외부 에이전트는 OS 경로로 다른 앱의 AppFunctions·App Intents를 부를 수 없다(시스템 어시스턴트 전용 권한, 공개 API 없음). 그래서 **앱 안 브리지가 바깥으로 연결**하고, 앱이 자기 권한으로 자기 기능을 실행한다. 게이트웨이는 그 기능을 `UnionCapability`로 바꿔 모든 에이전트에 똑같이 내놓는다.
+
+```mermaid
+flowchart TB
+    subgraph PHONE["폰"]
+      APP["앱<br/>AppFunctions · App Intents · 딥링크"]
+      BR["UAPG Mobile Bridge<br/>(앱 안 라이브러리, Flutter 예제)"]
+      APP --- BR
+    end
+
+    subgraph UAPG["UAPG"]
+      subgraph MOB["Uapg.Mobile"]
+        PLUG["Mobile.Plug<br/>POST /uapg/mobile/rpc"]
+        HUB["Mobile.Hub (GenServer)<br/>기기 · 카드 · 호출 · long-poll"]
+        CARD["AppCard<br/>파싱·검증"]
+        NORM["Normalize<br/>카드 함수 → UnionCapability"]
+        LINKS["Links<br/>assetlinks · AASA 신원 확인"]
+        SCHEMA["Schema<br/>인자 검증"]
+      end
+      DISC["Discovery<br/>+ app_links · apple_app_site 프로브<br/>+ ai-catalog 모바일 카드"]
+      TASK["UnionTask"]
+      CAP["UnionCapability"]
+      HITL["HITL 게이트"]
+    end
+
+    SITE["앱의 웹사이트<br/>/.well-known/assetlinks.json<br/>/.well-known/apple-app-site-association<br/>/.well-known/ai-catalog.json"]
+    AGENT["에이전트<br/>llm-os · A2A · MCP 클라이언트"]
+
+    BR -- "JSON-RPC (기기가 연결 시작)<br/>pair · announce · poll · update" --> PLUG --> HUB
+    HUB --> CARD --> NORM --> CAP
+    HUB --> LINKS --> DISC --> SITE
+    HUB --> SCHEMA
+    HUB --> TASK --> HITL
+    AGENT -- "invoke(capability, args)" --> HUB
+```
+
+허브만 프로세스다. 여러 HTTP 요청이 같은 기기·호출 상태를 공유하고, `mobile/poll`이 호출이 생길 때까지 기다려야 하기 때문이다. 카드·정규화·신원 확인·인자 검증은 순수 함수다.

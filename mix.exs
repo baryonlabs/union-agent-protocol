@@ -1,7 +1,7 @@
 defmodule Uapg.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.2.0"
   @source_url "https://github.com/baryonlabs/union-agent-protocol"
 
   def project do
@@ -31,11 +31,13 @@ defmodule Uapg.MixProject do
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_), do: ["lib"]
 
-  # Test-only: local stub servers stand in for remote agents.
+  # Optional: Plug serves the mobile JSON-RPC endpoint (Uapg.Mobile.Plug) and
+  # Bandit runs it standalone; tests also use them for stub servers. Hosts
+  # that only need discovery and translation (llm-os) can leave both out.
   defp deps do
     [
-      {:bandit, "~> 1.6", only: :test},
-      {:plug, "~> 1.16", only: :test}
+      {:bandit, "~> 1.6", optional: true},
+      {:plug, "~> 1.16", optional: true}
     ]
   end
 end

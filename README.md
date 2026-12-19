@@ -2,7 +2,7 @@
 
 Union Agent Protocol Gateway (UAPG): one bridge across agent protocols (MCP, A2A, AG-UI and others), with each upstream protocol tracked as a remote so changes can be followed and improvements proposed back.
 
-Status: early. An Elixir library with the first slice of discovery and translation; no network driver yet.
+Status: early. An Elixir library with discovery, translation, and a first mobile driver (the Mobile Extension hub and endpoint).
 
 ## What is here
 
@@ -15,6 +15,8 @@ Status: early. An Elixir library with the first slice of discovery and translati
 | `docs/PRD.md`, `docs/architecture.md` | Requirements and Mermaid diagrams (Korean) |
 | `docs/licenses.md` | Upstream licenses and the license recommendation for this repository |
 | `docs/upstream-proposals/` | Spec gaps found while implementing, with evidence, to propose upstream |
+| `spec/mobile/` | UAPG Mobile Extension (draft): this project's own protocol proposal for mobile apps |
+| `CHANGELOG.md` | Versions |
 
 Tracked upstreams: [MCP](https://github.com/modelcontextprotocol/modelcontextprotocol) (+ [Server Card extension](https://github.com/modelcontextprotocol/ext-server-card)), [A2A](https://github.com/a2aproject/A2A), [AG-UI](https://github.com/ag-ui-protocol/ag-ui), [A2UI](https://github.com/a2ui-project/a2ui), [UCP](https://github.com/Universal-Commerce-Protocol/ucp), [AP2](https://github.com/google-agentic-commerce/AP2), [Poppy (Personal Agent Protocol)](https://github.com/personal-agent-protocol/personal-agent-protocol), [AI Catalog](https://github.com/Agent-Card/ai-catalog).
 
@@ -33,11 +35,27 @@ Uapg.Discovery.Result.protocols(result)
 {skill, lossy} = Uapg.Convert.McpA2a.mcp_tool_to_a2a_skill(mcp_tool)
 ```
 
-- `Uapg.Discovery` probes `/.well-known/poppy.json`, `/.well-known/ai-catalog.json` (and the MCP Server Cards and A2A cards it lists), `/.well-known/agent-card.json`, `/.well-known/ucp`, MCP `server/discover` (falling back to `initialize` for pre-2026-07-28 servers) and `/openapi.json`, all in parallel, with a TTL cache.
+- `Uapg.Discovery` probes `/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association` (mobile apps a site vouches for), `/.well-known/poppy.json`, `/.well-known/ai-catalog.json` (and the MCP Server Cards and A2A cards it lists), `/.well-known/agent-card.json`, `/.well-known/ucp`, MCP `server/discover` (falling back to `initialize` for pre-2026-07-28 servers) and `/openapi.json`, all in parallel, with a TTL cache.
 - `Uapg.Model.UnionTask` is one task state machine mapped to A2A 1.0 task states, MCP 2026-07-28 results and the tasks extension, and AG-UI 1.0 run outcomes (interrupts for human-in-the-loop).
 - `Uapg.Model.UnionCapability` is the superset of an MCP tool and an A2A AgentSkill, recording what a translation loses.
 
-The runtime needs nothing beyond OTP (`:httpc`, `:ssl`). Tests run against local stub servers:
+### Mobile extension
+
+UAPG proposes its own extension for mobile apps: [UAPG Mobile Extension, draft 0.1](spec/mobile/README.md). An outside agent cannot call another app's Android AppFunctions or iOS App Intents through the OS, so a bridge inside the app connects out to the gateway, announces a Mobile App Card, and runs invocations with the app's own rights. The card's app identity is checked against the site's `assetlinks.json` / `apple-app-site-association`.
+
+```elixir
+# in your supervision tree
+{Uapg.Mobile.Hub, name: MyApp.MobileHub}
+# the endpoint bridges talk to (needs :plug)
+forward "/uapg/mobile/rpc", to: Uapg.Mobile.Plug, init_opts: [hub: MyApp.MobileHub]
+
+{:ok, code} = Uapg.Mobile.Hub.create_pairing(MyApp.MobileHub)   # show to the user
+Uapg.Mobile.Hub.capabilities(MyApp.MobileHub)                    # phone functions as UnionCapabilities
+{:ok, task} = Uapg.Mobile.Hub.invoke(MyApp.MobileHub, device_id, "android:com.example.notes#createNote", %{"title" => "Milk"})
+{:ok, %{state: :completed}} = Uapg.Mobile.Hub.await(MyApp.MobileHub, task.id)
+```
+
+The runtime needs nothing beyond OTP (`:httpc`, `:ssl`); `:plug`/`:bandit` are optional, for the mobile endpoint. Tests run against local stub servers:
 
 ```sh
 mix deps.get && mix test
