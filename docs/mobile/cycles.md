@@ -179,3 +179,84 @@ Android 에뮬레이터는 쓰지 않았다(필수 아님). 실제 AppFunctions 
 4. `agent.send` 스트리밍.
 5. iOS 쪽 실제 App Intents 연결 예제와 시뮬레이터 시험.
 6. 웹사이트에서 내려받는 카드 서명(JWS).
+
+## 사이클 3 → v0.4.0
+
+### 기획
+
+사이클 2 개선 목록의 1·2·4·5·6을 요구로 삼았다. 3(푸시 깨우기)은 FCM/APNs 자격 증명이 필요해 이번에도 하지 않는다.
+
+| # | 요구 | 쓰임 |
+|---|---|---|
+| R16 | 키가 아니라 **앱**을 증명: 이 키를 등록한 것이 그 앱의 정품 빌드이고 기기가 플랫폼 검증을 통과했다 | 루팅·바뀐 브리지(개선 1) |
+| R17 | 기기 id·카드를 유지한 채 키 교체, 키를 잃은 기기의 재페어링 | 키 노출, 앱 재설치(개선 2) |
+| R18 | 에이전트 답을 조각으로 받는다 | 긴 답의 체감 지연(개선 4) |
+| R19 | iOS에서 실제 App Intent와 App Attest 연결, 시뮬레이터 빌드·실행 | U7(개선 5) |
+| R20 | 웹사이트가 카드 내용을 보증(서명) | 웹에서 받은 카드의 변조(개선 6) |
+
+### 설계
+
+명세 draft 0.3. 카드 형식 버전은 그대로(`uapgMobile: "0.1"`)이고 `signature`는 선택 필드다. 기기 쪽 추가는 모두 선택이다.
+
+| 결정 | 근거 |
+|---|---|
+| 증명 형식 세 가지(`android-key`, `apple-appattest`, `play-integrity`)를 하나의 도전값으로 | 형식마다 증명하는 것이 달라도 "이 앱·이 기기·이 페어링·이 키"라는 같은 문장으로 묶는다 |
+| 도전값 = SHA-256("uapg-attest-v1", 목적, 바인딩[, jkt]); 페어링은 코드 해시, 교체는 기기 id | 왕복을 늘리지 않는다. 페어링 코드가 게이트웨이의 일회용 값이다 |
+| `android-key`는 jkt를 빼고, 증명된 키 = 기기 키 | Keystore는 키 생성 때 도전값을 받는다(그때 지문이 없다) |
+| Play Integrity 디코더는 주인이 넘기는 함수 | 토큰을 풀려면 Google 서비스 계정이 필요하다. 계정을 만들지 않는다 |
+| 정책 `off`(기본)·`optional`·`required`, 앱 허용 목록(서명 지문), 소프트웨어 증명 허용은 기본 거부 | 기존 기기를 깨지 않고 단계적으로 켠다 |
+| 루트 인증서는 저장소에 넣고 출처·지문을 적는다, 갱신 스크립트 | 런타임에 외부를 부르지 않는다. 바뀌면 검토 후 커밋 |
+| X.509·DER·CBOR·JCS는 OTP만으로 | 코어 의존성 0 유지(`:public_key`로 서명 검증, 확장은 직접 해석) |
+| `mobile/key.rotate`: 옛 키로 인증한 요청 + 새 키로 서명한 `keyProof`(`jkt`=옛 키 지문) | 두 키를 모두 가진 쪽만 교체한다. 증명된 앱은 바꿀 수 없다 |
+| 재페어링 코드(`device_id:`) | 키를 잃은 기기는 교체할 수 없으니 주인이 다시 묶는다 |
+| 스트리밍은 `stream: true` + `Accept: text/event-stream`일 때만 SSE, 아니면 JSON | 옛 클라이언트·프록시를 깨지 않는다. 마지막 이벤트가 보통 JSON-RPC 응답 |
+| 카드 서명은 AI Catalog `did-web-v1`(JCS + detached ES256, `did.json`) | 새 형식을 만들지 않는다. 서명자 호스트는 카드의 `domains` 안이어야 한다 |
+| 오류 -32008 | 증명 실패를 인증 실패(-32001)와 구분해 앱이 사용자에게 설명할 수 있다 |
+
+### 구현
+
+- `Uapg.Mobile.Attestation`(+`AndroidKey`, `AppAttest`, `PlayIntegrity`, `X509`), `priv/attestation/` 루트와 `scripts/fetch-attestation-roots.sh`.
+- `Uapg.Mobile.Der`, `Uapg.Mobile.Cbor`, `Uapg.Mobile.Jcs`, `Uapg.Mobile.CardSignature`.
+- `Uapg.Mobile.Hub`: 증명 정책, `rotate_key/5`, `create_pairing/2`의 `device_id:`, 카드 거부 `not_attested`, 기기 목록의 증명 요약.
+- `Uapg.Mobile.Plug`: `mobile/key.rotate`, 페어링의 `app`·`attestation`, SSE 스트리밍, -32008. `Uapg.Mobile.Agent.stream_message/4`, `OpenAICompat` 스트리밍, `Uapg.HTTP.stream_post/6`.
+- Dart 브리지: `DeviceKey`, `pair(app:, attester:)`, `rotateKey`, `askStreaming`, 도전값 도우미.
+- Flutter 앱: Android Keystore 기기 키(ES256) + 키 증명(Kotlin), iOS App Attest·`CreateNoteIntent`·App Shortcut(Swift), 키 교체 버튼, 스트리밍 채팅.
+- `examples/mobile/llm_stub.py`(스트리밍 되는 OpenAI 호환 스텁), `dev_gateway.exs --attestation`.
+
+### 시험
+
+- `mix test`: 109개 통과(사이클 2의 75개 + 증명·인코딩·카드 서명·허브 v3·종단 v3). Android·App Attest 증명은 시험용 루트로 만든 체인·CBOR로 검증한다(성공, 도전값·패키지·서명 지문·루트·폐기·부트 상태 실패). 여러 번 연속 실행해 흔들리는 시험이 없음을 확인했다.
+- `dart test`(uapg_bridge): 12개 통과. 키 지문·코드 해시·도전값을 Elixir가 만든 값과 비교한다.
+- `examples/mobile/e2e.sh`: 페어링 → 알림 → 호출·영수증 → 키 교체 → 새 키로 폴링 → 에이전트 대화 → 스트리밍 5조각, 통과.
+- `examples/mobile/device_e2e.sh`(Android 에뮬레이터 API 33): Keystore 기기 키로 페어링·호출·키 교체 통과. 게이트웨이는 실제 Keystore 체인을 읽어 `android-key`, level `software`, 패키지와 서명 지문을 꺼냈고, 루트가 Google 것이 아니어서 `untrusted_root`로 기록했다(기대한 결과).
+- iOS: `xcodebuild`로 시뮬레이터(arm64) 빌드 성공, 시뮬레이터에서 앱 실행 확인. App Attest는 시뮬레이터에서 지원되지 않아 증거 없이 페어링한다.
+- `flutter analyze`, `flutter test`, `flutter build apk --debug` 통과.
+
+### 점검
+
+명세와 구현: §3.2·§6.1·§6.5·§6.6·§8.3과 -32008을 구현에 맞춰 썼다. Android 도전값에서 jkt를 뺀 것은 실기기 흐름(키 생성 전에 도전값 필요)을 따라가다 찾았다.
+
+고친 것:
+
+- iOS 빌드가 실패했다: Xcode 27은 시뮬레이터 배포 대상 15.0 미만을 거부하고, `LocalizedStringResource`는 iOS 16+다 → 배포 대상 15.0, 인텐트 관련 형식에 `@available(iOS 16.0, *)`.
+- `flutter build ios --simulator`는 이 개발 맥의 `lipo -verify_arch`가 두 아키텍처를 한 번에 받지 못해 실패한다(도구 환경 문제, 앱 코드와 무관). README에 적었다.
+- 사이클 2부터 있던 허브 시험 하나가 두 폴의 도착 순서에 기대어 가끔 실패했다 → 순서를 정했다.
+- JSON-RPC `params`가 객체가 아니면 패턴 매칭에서 실패했다 → 빈 객체로 본다.
+
+남은 한계:
+
+- 실기기(잠긴 부트로더의 Android, 실제 iPhone)에서 신뢰된 체인으로 `verified`가 나오는 것은 확인하지 못했다. 시험용 루트로 같은 검증 경로를 시험했다.
+- iOS 예제 카드의 팀 id는 자리 표시자다. App Attest의 `rpIdHash` 검사는 실제 팀 id가 있어야 통과한다.
+- 증명은 키마다 한 번이다. 요청마다 App Attest assertion은 하지 않는다.
+- Play Integrity는 디코더를 주인이 넣어야 한다. 이 저장소는 서비스 계정을 만들지 않는다.
+
+남은 문제(사이클 4 개선 목록):
+
+1. 실기기 증명 검증(Android 하드웨어 키, iPhone App Attest)과 결과 기록.
+2. 요청별 App Attest assertion, 민감한 호출마다 Play Integrity.
+3. 푸시로 깨우기(FCM/APNs) — 자격 증명 필요, 저장소에서 만들지 않는다.
+4. iOS 기기 키를 Secure Enclave(P-256)로.
+5. `did.json` 캐시와 카드 서명 키 폐기, P-256 외 키.
+6. 페어링 상태를 앱에 저장(재시작 후 재사용).
+7. 업스트림 제안: AI Catalog에 모바일 카드 서명 프로필 재사용 사례, MCP-3과 증명 결과 연결.
+

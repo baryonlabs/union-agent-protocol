@@ -6,6 +6,39 @@ Tags and GitHub Releases are made only on commits merged to `main`, on the owner
 
 ## [Unreleased]
 
+## [0.4.0] - unreleased (mobile extension, cycle 3)
+
+### Added
+
+- Spec: UAPG Mobile Extension draft 0.3. Every addition is optional for devices.
+  - Signed Mobile App Cards (§3.2): a `signature` object in AI Catalog's `did-web-v1` shape (detached ES256 JWS over the RFC 8785 form; the signer must be one of the card's domains).
+  - App attestation at pairing and key rotation (§8.3): formats `android-key` (Keystore key attestation), `apple-appattest` (App Attest) and `play-integrity` (owner-supplied decoder). One challenge definition binds the pairing code (or device id) and the device key.
+  - `mobile/key.rotate` (§6.6) and re-pairing codes that keep the device id (§6.1).
+  - Streamed `mobile/agent.send` replies as server-sent events (§6.5).
+  - Error code -32008 (attestation required or failed).
+- `Uapg.Mobile.Attestation` with `AndroidKey`, `AppAttest`, `PlayIntegrity` and an X.509 helper. Policy modes `:off`, `:optional`, `:required`; app allowlist with signing digests; Google revocation list support.
+- Trusted roots in `priv/attestation/`: Google's key attestation roots (RSA, EC "Key Attestation CA1") and Apple's App Attestation Root CA, with sources and fingerprints, plus `scripts/fetch-attestation-roots.sh` to refresh them.
+- `Uapg.Mobile.CardSignature` (sign, verify, `did.json` resolution). `Uapg.Mobile.announce/4` verifies signatures and can require them (`require_signed`).
+- Small dependency-free decoders: `Uapg.Mobile.Der`, `Uapg.Mobile.Cbor`, and `Uapg.Mobile.Jcs` (RFC 8785).
+- `Uapg.Mobile.Agent.stream_message/4` (optional callback) and streaming in `Uapg.Mobile.Agent.OpenAICompat`. `Uapg.HTTP.stream_post/6`.
+- Examples:
+  - Dart bridge: `DeviceKey` abstraction, `pair(app:, attester:)`, `rotateKey`, `askStreaming`, and the attestation challenge helpers, checked against values from Elixir.
+  - Flutter app: on Android the device key lives in Android Keystore and carries key attestation; on iOS the app sends App Attest evidence and exposes `createNote` as an App Intent with an App Shortcut. Adds key rotation and streamed chat.
+  - `examples/mobile/llm_stub.py`: an OpenAI-compatible stub with streaming, used by `e2e.sh`.
+- Cycle 3 record in `docs/mobile/cycles.md`.
+
+### Changed
+
+- `Uapg.Mobile.Hub.create_pairing/2` takes options (`device_id:` for re-pairing); the hub takes an `:attestation` policy.
+- `Uapg.Mobile.Hub.put_cards` reports cards refused under the attestation policy. Capabilities and `devices/1` carry `attested`, `signed_by` and the device's attestation summary.
+- The announce result includes `signedBy` and `attested` per card.
+- The Flutter example targets iOS 15.0 (the lowest the current Xcode accepts); the App Intent needs iOS 16 and is skipped below that.
+
+### Fixed
+
+- A hub test depended on the order in which two polls arrived and failed now and then.
+- Non-object JSON-RPC `params` are treated as empty instead of failing the match.
+
 ## [0.3.0] - unreleased (mobile extension, cycle 2)
 
 ### Added

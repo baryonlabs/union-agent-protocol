@@ -6,7 +6,11 @@ set -euo pipefail
 
 port="${PORT:-4041}"
 code_file="$(mktemp -u)"
-mix run examples/mobile/dev_gateway.exs --host 0.0.0.0 --port "$port" --e2e "$code_file" --wait-s 300 &
+# Attestation is recorded, not required: an emulator's Keystore attests in
+# software, under a root that is not Google's. ATTESTATION=required with a
+# real phone checks the whole chain.
+mix run examples/mobile/dev_gateway.exs --host 0.0.0.0 --port "$port" --e2e "$code_file" --wait-s 300 \
+  --attestation "${ATTESTATION:-optional}" --allow-software &
 gw=$!
 trap 'kill "$gw" 2>/dev/null || true; rm -f "$code_file"' EXIT
 

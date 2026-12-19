@@ -91,8 +91,7 @@ defmodule Uapg.Mobile.Hub do
     # Play Integrity decoder calls Google), and needs no hub state.
     policy = GenServer.call(hub, :attestation_policy)
     jwk = Map.get(device_info, "publicKey")
-    binding = Attestation.code_binding(to_string(code))
-    att = attest(policy, device_info, jwk, &Attestation.challenge("pair", binding, &1))
+    att = attest(policy, device_info, jwk, {"pair", Attestation.code_binding(to_string(code))})
     GenServer.call(hub, {:pair, code, device_info, peer, att})
   end
 
@@ -111,7 +110,7 @@ defmodule Uapg.Mobile.Hub do
          :ok <- check_rotation_proof(key_proof, jwk, device_id, old) do
       # A device that attested before stays the same app.
       info = %{"attestation" => opts[:attestation], "app" => attested_app || opts[:app]}
-      att = attest(policy, info, jwk, &Attestation.challenge("rotate", device_id, &1))
+      att = attest(policy, info, jwk, {"rotate", device_id})
       GenServer.call(hub, {:rotate, device_id, old, jwk, att})
     end
   end
@@ -147,7 +146,7 @@ defmodule Uapg.Mobile.Hub do
       {ev, jwk} ->
         with {:ok, jwk} <- Proof.public_jwk(jwk),
              app when is_binary(app) <- Map.get(info, "app") || {:error, :no_app} do
-          Attestation.verify(ev, app, jwk, challenge.(jwk), policy)
+          Attestation.verify(ev, app, jwk, challenge, policy)
         end
     end
   end

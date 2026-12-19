@@ -1,5 +1,7 @@
 // On-device check (Android emulator or a phone): pair with a running dev
-// gateway, let it invoke createNote, allow it in the dialog, see the note.
+// gateway, let it invoke createNote, allow it in the dialog, see the note,
+// rotate the device key, unpair. On Android the key is a Keystore key whose
+// attestation the gateway records.
 //
 //   examples/mobile/device_e2e.sh   (starts the gateway and passes the code)
 import 'package:flutter/material.dart';
@@ -42,7 +44,23 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
     }
     expect(find.text('Notes (1)'), findsOneWidget);
-    // Give the bridge time to send the signed result before the app exits.
+    // Give the bridge time to send the signed result.
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    expect(find.textContaining('paired dev_'), findsOneWidget);
+
+    // Rotate the device key; later requests are signed with the new one.
+    await tester.tap(find.text('Rotate key'));
+    for (
+      var i = 0;
+      i < 40 && find.textContaining('rotated key').evaluate().isEmpty;
+      i++
+    ) {
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    expect(find.textContaining('rotated key'), findsOneWidget);
+    await tester.tap(find.text('Unpair'));
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 250));
     }

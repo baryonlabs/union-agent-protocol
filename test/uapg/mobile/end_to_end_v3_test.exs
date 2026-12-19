@@ -66,7 +66,7 @@ defmodule Uapg.Mobile.EndToEndV3Test do
   defp attested_pair(hub, url) do
     {:ok, code} = Hub.create_pairing(hub)
     {k, jwk, _} = AttestFixtures.p256()
-    ch = Attestation.challenge("pair", Attestation.code_binding(code), jwk)
+    ch = Attestation.challenge("pair", Attestation.code_binding(code), nil)
     fp = fingerprint() |> String.replace(":", "") |> Base.decode16!()
     a = AttestFixtures.android("com.example.notes", ch, key: {k, jwk, nil}, digest: fp)
     {:ECPrivateKey, _, priv, _, pub, _} = k
@@ -97,7 +97,7 @@ defmodule Uapg.Mobile.EndToEndV3Test do
 
     # Rotate to a key generated with a new attestation for "rotate".
     {k2, jwk2, _} = AttestFixtures.p256()
-    ch = Attestation.challenge("rotate", dev, jwk2)
+    ch = Attestation.challenge("rotate", dev, nil)
     fp = fingerprint() |> String.replace(":", "") |> Base.decode16!()
     a2 = AttestFixtures.android("com.example.notes", ch, key: {k2, jwk2, nil}, digest: fp)
 

@@ -65,19 +65,22 @@ defmodule Uapg.Mobile.Attestation do
 
   @doc """
   The 32-byte challenge an attestation must carry:
-  `SHA-256("uapg-attest-v1" || 0 || purpose || 0 || binding || 0 || jkt)`,
+  `SHA-256("uapg-attest-v1" || 0 || purpose || 0 || binding [|| 0 || jkt])`,
   where `purpose` is `"pair"` (binding: SHA-256 of the normalized pairing
   code, hex) or `"rotate"` (binding: the device id), and `jkt` is the RFC
   7638 thumbprint of the device key being registered. Both sides can
   compute it without an extra round trip; the pairing code is the gateway's
   one-time value.
+
+  `jkt` is left out (`jwk = nil`) for `"android-key"`: Keystore takes the
+  challenge when it generates the key, before a thumbprint exists, and the
+  attested key is the device key itself. App Attest and Play Integrity
+  attest something else, so their challenge names the device key.
   """
-  @spec challenge(String.t(), String.t(), map()) :: binary()
+  @spec challenge(String.t(), String.t(), map() | nil) :: binary()
   def challenge(purpose, binding, jwk) when purpose in ["pair", "rotate"] do
-    :crypto.hash(
-      :sha256,
-      Enum.join(["uapg-attest-v1", purpose, binding, Proof.thumbprint(jwk)], <<0>>)
-    )
+    parts = ["uapg-attest-v1", purpose, binding] ++ if(jwk, do: [Proof.thumbprint(jwk)], else: [])
+    :crypto.hash(:sha256, Enum.join(parts, <<0>>))
   end
 
   @doc "The pairing binding for `challenge/3`: hex SHA-256 of the normalized code."
@@ -89,20 +92,29 @@ defmodule Uapg.Mobile.Attestation do
 
   @doc """
   Verify `evidence` for `app` (the app ref the device claims to be) and the
-  device key `jwk`, against `challenge`. Returns what was proven.
+  device key `jwk`. `challenge` is `{purpose, binding}` (the challenge is
+  then derived per format, see `challenge/3`) or the 32 bytes themselves.
+  Returns what was proven.
   """
-  @spec verify(map(), String.t(), map(), binary(), map() | keyword()) ::
+  @spec verify(map(), String.t(), map(), {String.t(), String.t()} | binary(), map() | keyword()) ::
           {:ok, result()} | {:error, term()}
   def verify(evidence, app, jwk, challenge, policy \\ %{})
 
   def verify(%{"format" => format} = ev, app, jwk, challenge, policy) when is_binary(app) do
     p = normalize(policy)
 
+    ch = fn with_key? ->
+      case challenge do
+        {purpose, binding} -> challenge(purpose, binding, if(with_key?, do: jwk))
+        bytes when is_binary(bytes) -> bytes
+      end
+    end
+
     result =
       case format do
-        "android-key" -> AndroidKey.verify(ev, app, jwk, challenge, p)
-        "apple-appattest" -> AppAttest.verify(ev, app, challenge, p)
-        "play-integrity" -> PlayIntegrity.verify(ev, app, challenge, p)
+        "android-key" -> AndroidKey.verify(ev, app, jwk, ch.(false), p)
+        "apple-appattest" -> AppAttest.verify(ev, app, ch.(true), p)
+        "play-integrity" -> PlayIntegrity.verify(ev, app, ch.(true), p)
         _ -> {:error, :unsupported_format}
       end
 

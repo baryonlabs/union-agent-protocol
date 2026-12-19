@@ -4,16 +4,23 @@
 // It pairs with a pairing code, announces its Mobile App Card (createNote,
 // listNotes), runs invocations from agents on the gateway (asking the user
 // before createNote and signing the decision), and lets the user talk to a
-// gateway agent such as llm-os.
+// gateway agent such as llm-os, with the reply streaming in.
+//
+// On Android the device key is a Keystore P-256 key whose certificate chain
+// attests the app (spec §8.3); on iOS the app sends App Attest evidence
+// where available, and createNote is also an App Intent (Siri, Shortcuts).
 //
 // Notes and the pairing live in memory only; a real app would keep the
-// token and key in secure storage (Android Keystore / iOS Keychain).
+// token in secure storage and the key alias across launches.
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:uapg_bridge/notes_card.dart';
 import 'package:uapg_bridge/uapg_bridge.dart';
+
+import 'platform.dart';
 
 void main() => runApp(const NotesApp());
 
@@ -58,6 +65,34 @@ class _HomePageState extends State<HomePage> {
 
   void _say(String line) => setState(() => _log.insert(0, line));
 
+  @override
+  void initState() {
+    super.initState();
+    // Siri / Shortcuts run CreateNoteIntent; iOS has already asked the user.
+    listenForIntents((title) async {
+      setState(() => _notes.add(title));
+      _say('created "$title" from an App Intent');
+      return 'n${_notes.length}';
+    });
+  }
+
+  // A device key for registering with [purpose]/[binding], and the attester
+  // that goes with it: a Keystore key carries its own attestation; elsewhere
+  // a software key, with App Attest evidence on iOS devices.
+  Future<(DeviceKey, Attester)> _newKey(String purpose, String binding) async {
+    final alias = 'uapg-${Random.secure().nextInt(1 << 32)}';
+    final ks = await KeystoreKey.create(
+      alias,
+      attestChallenge(purpose, binding),
+    );
+    if (ks != null) return (ks as DeviceKey, (_, _, _) async => ks.evidence);
+    return (
+      await UapgBridge.newKey(),
+      (String p, String b, Map<String, String> jwk) =>
+          appAttest(attestChallenge(p, b, jwk)),
+    );
+  }
+
   // The functions this app's card declares. On Android, createNote would
   // call the app's own AppFunction; here the handler is the function.
   late final Map<String, FunctionHandler> _handlers = {
@@ -100,17 +135,21 @@ class _HomePageState extends State<HomePage> {
   Future<void> _pair() async {
     setState(() => _busy = true);
     try {
-      final bridge = UapgBridge(
-        Uri.parse(_url.text.trim()),
-        await UapgBridge.newKey(),
-      );
+      final code = _code.text.trim();
+      final (key, attester) = await _newKey('pair', codeBinding(code));
+      final bridge = UapgBridge(Uri.parse(_url.text.trim()), key);
       final p = await bridge.pair(
-        _code.text.trim(),
+        code,
         name: 'UAPG Notes',
         platform: _platform,
+        app: notesAppRef(_platform),
+        attester: attester,
+      );
+      _say(
+        'paired ${p.deviceId} (${key.alg}); attestation: ${bridge.attestation}',
       );
       final a = await bridge.announce([notesCard(platform: _platform)]);
-      _say('paired ${p.deviceId}; announce: $a');
+      _say('announce: $a');
       final agents = await bridge.agents();
       setState(() {
         _bridge = bridge;
@@ -132,6 +171,22 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _rotate() async {
+    final bridge = _bridge;
+    if (bridge == null) return;
+    try {
+      final (key, attester) = await _newKey('rotate', bridge.pairing!.deviceId);
+      await bridge.rotateKey(
+        key,
+        app: notesAppRef(_platform),
+        attester: attester,
+      );
+      _say('rotated key (${key.alg}); attestation: ${bridge.attestation}');
+    } on Object catch (e) {
+      _say('key rotation failed: $e');
+    }
+  }
+
   Future<void> _unpair() async {
     _stop?.complete();
     await _bridge?.bye();
@@ -145,11 +200,15 @@ class _HomePageState extends State<HomePage> {
     _chat.clear();
     _say('you → $_agent: $text');
     try {
-      final reply = await _bridge!.ask(
+      // The reply streams in: one log line, growing.
+      _say('$_agent: …');
+      var partial = '';
+      final reply = await _bridge!.askStreaming(
         _agent!,
         text,
         contextId: 'notes-app',
         history: _history,
+        onDelta: (d) => setState(() => _log[0] = '$_agent: ${partial += d}'),
       );
       _history
         ..add({
@@ -164,7 +223,7 @@ class _HomePageState extends State<HomePage> {
             {'text': reply},
           ],
         });
-      _say('$_agent: $reply');
+      setState(() => _log[0] = '$_agent: $reply');
     } on Object catch (e) {
       _say('agent error: $e');
     }
@@ -190,7 +249,19 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(height: 8),
           paired
-              ? OutlinedButton(onPressed: _unpair, child: const Text('Unpair'))
+              ? Row(
+                  children: [
+                    OutlinedButton(
+                      onPressed: _rotate,
+                      child: const Text('Rotate key'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _unpair,
+                      child: const Text('Unpair'),
+                    ),
+                  ],
+                )
               : FilledButton(
                   onPressed: _busy ? null : _pair,
                   child: const Text('Pair'),

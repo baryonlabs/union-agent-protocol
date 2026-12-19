@@ -217,3 +217,23 @@ scripts/sync-upstreams.sh          # 각 업스트림의 새 커밋, 명세 경�
 3. 앱 신원은 이미 웹에 있다 → Mobile App Card의 앱 신원을 assetlinks(패키지+서명 지문)·AASA(팀 ID+번들 ID)로 **교차 확인**한다.
 4. OS 쪽 메타데이터(AppFunctionMetadata, App Intents)는 형식이 달라도 "이름·설명·매개변수 스키마·부작용·확인 필요"로 모인다 → `UnionCapability`로 정규화.
 5. 사용자 확인은 플랫폼이 이미 기기에서 한다(`requestConfirmation`, AppFunctions 사용자 통제) → 승인 증거를 **기기 키로 서명**해 게이트웨이로 돌려준다(사이클 2).
+
+# 모바일 확장 조사 (3단계: 앱 증명·서명 카드·스트리밍)
+
+확인일 2026-12-20. 1차 출처만 근거로 썼다.
+
+| 대상 | 판정 | 설계에 쓴 사실 | 출처 |
+|---|---|---|---|
+| Android 키 증명 | 확인됨 | Keystore 키를 만들 때 `setAttestationChallenge`로 넣은 값이 증명서 확장(OID 1.3.6.1.4.1.11129.2.1.17, `KeyDescription`)의 `attestationChallenge`에 들어간다. 체인은 Google 루트로 끝나야 하고, 확장에는 보안 수준(Software/TrustedEnvironment/StrongBox), `attestationApplicationId`(패키지·서명 인증서 SHA-256), `rootOfTrust`(부트로더 잠금, verified boot)가 있다. 루트 목록은 `https://android.googleapis.com/attestation/root`, 폐기 목록은 `https://android.googleapis.com/attestation/status`. 2026년 루트에는 RSA, EC "Key Attestation CA1", ML-DSA(양자 내성) 루트가 있다. | [Verifying hardware-backed key pairs with key attestation](https://developer.android.com/privacy-and-security/security-key-attestation), AOSP 증명 확장 스키마 |
+| 에뮬레이터의 키 증명 | 확인됨(실측) | API 33 에뮬레이터는 증명 버전 200, 보안 수준 Software로 증명하고, 체인은 Google 루트가 아닌 루트로 끝난다. 확장의 패키지·서명 지문은 실제 값이 들어온다. | `examples/mobile/device_e2e.sh` 실행 결과 |
+| App Attest | 확인됨 | `DCAppAttestService.generateKey` → `attestKey(_:clientDataHash:)`. 서버 검증 단계: CBOR `fmt` = `apple-appattest`, `x5c` 체인이 Apple App Attestation Root CA로, nonce = SHA-256(authData ‖ clientDataHash)가 OID 1.2.840.113635.100.8.2에, keyId = 공개키 SHA-256, `rpIdHash` = SHA-256(TeamID.bundleID), counter 0, AAGUID `appattest`/`appattestdevelop`. 시뮬레이터에서는 `isSupported`가 false. | [Validating apps that connect to your server](https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server), [Establishing your app's integrity](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity), [Apple App Attestation Root CA](https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem) |
+| Play Integrity | 확인됨 | 표준 요청은 `requestHash`를 넣고, 토큰은 Google 서버(`decodeIntegrityToken`)가 앱의 Cloud 프로젝트 서비스 계정으로 풀어야 한다. 판정: `appRecognitionVerdict` `PLAY_RECOGNIZED`, `deviceRecognitionVerdict`에 `MEETS_DEVICE_INTEGRITY`. → 자격 증명을 만들지 않는 이 저장소는 디코더를 주인이 넘기게 했다. | [Standard API requests](https://developer.android.com/google/play/integrity/standard), [Integrity verdicts](https://developer.android.com/google/play/integrity/verdicts) |
+| AI Catalog 서명 | 확인됨 | 신뢰 매니페스트 서명은 `did:web` 서명자, 프로필 `did-web-v1`, RFC 8785 정규형 위의 detached JWS, `did.json`의 `assertionMethod` 키. 모바일 카드 서명은 이 모양을 그대로 쓴다. | [adding-trust.md](https://github.com/Agent-Card/ai-catalog/blob/main/docs/guides/adding-trust.md), [ADR-0028](https://github.com/Agent-Card/ai-catalog/blob/main/adr/0028-independent-trust-manifests-and-whole-object-signatures.md), [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) |
+| OpenAI 호환 스트리밍 | 확인됨 | `"stream": true`면 `data: {chunk}` 줄이 오고 `data: [DONE]`으로 끝난다. 조각은 `choices[0].delta.content`. llm-os가 내놓는 것과 같은 API. | [Chat Completions streaming](https://platform.openai.com/docs/api-reference/chat-streaming) |
+| iOS App Intents | 확인됨 | `AppIntent`의 `perform()`, `requestConfirmation`, `ReturnsValue`, `ProvidesDialog`, `AppShortcutsProvider`는 iOS 16+. Xcode 27의 시뮬레이터 배포 대상 최소값은 15.0이어서 예제 앱을 15.0으로 올렸다. | [App Intents](https://developer.apple.com/documentation/appintents) |
+
+설계에 준 영향:
+
+1. 세 형식 모두 같은 문장("이 앱이, 이 기기에서, 이 페어링에 이 키를 등록했다")을 증명하도록 도전값을 하나로 정했다. 왕복을 늘리지 않으려고 페어링 코드(게이트웨이의 일회용 값)를 쓴다.
+2. Android는 키를 만들 때 도전값이 필요해, 그 시점에 없는 키 지문은 도전값에서 뺐다. 대신 증명된 키가 바로 기기 키다.
+3. 에뮬레이터·시뮬레이터로는 신뢰된 체인을 얻을 수 없다. 그래서 정책 기본값은 `off`, 예제는 `optional`이고, 실기기 검증은 남은 일이다.

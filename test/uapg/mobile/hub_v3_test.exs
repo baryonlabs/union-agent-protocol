@@ -19,8 +19,8 @@ defmodule Uapg.Mobile.HubV3Test do
 
   # Android evidence for a new P-256 key, bound to this pairing code.
   defp android_evidence(code, opts \\ []) do
-    {_, jwk, _} = key = AttestFixtures.p256()
-    ch = Attestation.challenge("pair", Attestation.code_binding(code), jwk)
+    key = AttestFixtures.p256()
+    ch = Attestation.challenge("pair", Attestation.code_binding(code), nil)
     fp = fingerprint() |> String.replace(":", "") |> Base.decode16!()
 
     a =

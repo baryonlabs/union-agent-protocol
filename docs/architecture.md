@@ -242,7 +242,9 @@ flowchart TB
         LINKS["Links<br/>assetlinks · AASA 신원 확인"]
         SCHEMA["Schema<br/>인자 검증"]
         PROOF["Proof<br/>요청 증명(DPoP+bh) · 승인 영수증"]
-        AG["Agent behaviour<br/>OpenAICompat (llm-os)"]
+        AG["Agent behaviour<br/>OpenAICompat (llm-os), 스트리밍"]
+        ATT["Attestation<br/>android-key · App Attest · Play Integrity"]
+        CSIG["CardSignature<br/>did:web 서명 카드 (JCS)"]
       end
       DISC["Discovery<br/>+ app_links · apple_app_site 프로브<br/>+ ai-catalog 모바일 카드"]
       TASK["UnionTask"]
@@ -253,9 +255,11 @@ flowchart TB
     SITE["앱의 웹사이트<br/>/.well-known/assetlinks.json<br/>/.well-known/apple-app-site-association<br/>/.well-known/ai-catalog.json"]
     AGENT["에이전트<br/>llm-os · A2A · MCP 클라이언트"]
 
-    BR -- "JSON-RPC (기기가 연결 시작)<br/>pair · announce · poll · update · agent.send" --> PLUG --> HUB
+    BR -- "JSON-RPC (기기가 연결 시작)<br/>pair · announce · poll · update · key.rotate · agent.send(SSE)" --> PLUG --> HUB
     PLUG --> PROOF
     PLUG --> AG
+    HUB --> ATT
+    HUB --> CSIG
     HUB --> CARD --> NORM --> CAP
     HUB --> LINKS --> DISC --> SITE
     HUB --> SCHEMA
@@ -264,5 +268,7 @@ flowchart TB
 ```
 
 draft 0.2부터 기기는 페어링 때 공개키를 보낼 수 있고, 그러면 모든 요청에 서명된 증명(`DPoP` 헤더)을, 폰에서 사람이 승인한 호출에는 서명된 영수증을 붙인다. 앱(또는 앱 안 에이전트)은 `mobile/agent.send`로 게이트웨이의 에이전트(llm-os의 OpenAI 호환 API)와 대화한다.
+
+draft 0.3은 세 가지를 더한다. 페어링·키 교체 때 플랫폼의 **앱 증명**(Android Keystore 키 증명, App Attest, Play Integrity)으로 "이 앱의 정품 빌드가 이 키를 등록했다"를 확인하고(정책 `off`·`optional`·`required`), 웹사이트가 **서명한 카드**(AI Catalog `did-web-v1`)를 검증하며, 에이전트 답을 **SSE로 흘려보낸다**. 증명 검증과 서명 검증은 호출한 요청 프로세스에서 순수 함수로 돌고, 허브는 결과만 기록한다.
 
 허브만 프로세스다. 여러 HTTP 요청이 같은 기기·호출 상태를 공유하고, `mobile/poll`이 호출이 생길 때까지 기다려야 하기 때문이다. 카드·정규화·신원 확인·인자 검증은 순수 함수다.
