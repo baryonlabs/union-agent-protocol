@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/baryonlabs/union-agent-protocol/spec/mobile/schema/mobile-app-card.schema.json",
+  "title": "UAPG Mobile App Card (draft 0.1)",
+  "type": "object",
+  "required": ["uapgMobile", "app", "functions"],
+  "properties": {
+    "uapgMobile": {"const": "0.1"},
+    "app": {
+      "type": "object",
+      "required": ["platform", "id"],
+      "properties": {
+        "platform": {"enum": ["android", "ios"]},
+        "id": {"type": "string", "minLength": 1, "maxLength": 255},
+        "signingCertSha256": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^([0-9A-F]{2}:){31}[0-9A-F]{2}$"}
+        },
+        "name": {"type": "string"},
+        "version": {"type": "string"}
+      }
+    },
+    "domains": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[A-Za-z0-9.-]+$"}
+    },
+    "functions": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {"$ref": "#/$defs/function"}
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string"},
+          "description": {"type": "string"},
+          "inputModes": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "function": {
+      "type": "object",
+      "required": ["id", "inputSchema", "binding"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+        "title": {"type": "string"},
+        "description": {"type": "string"},
+        "inputSchema": {"type": "object"},
+        "outputSchema": {"type": "object"},
+        "effects": {
+          "type": "object",
+          "properties": {
+            "changes": {"enum": ["none", "reversible", "irreversible"]},
+            "personalData": {"type": "boolean"},
+            "openWorld": {"type": "boolean"}
+          }
+        },
+        "confirmation": {"enum": ["none", "device"]},
+        "binding": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["kind", "functionId"],
+              "properties": {"kind": {"const": "appfunction"}, "functionId": {"type": "string"}}
+            },
+            {
+              "type": "object",
+              "required": ["kind", "intent"],
+              "properties": {
+                "kind": {"const": "appintent"},
+                "intent": {"type": "string"},
+                "schema": {"type": "string"}
+              }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "url"],
+              "properties": {
+                "kind": {"const": "deeplink"},
+                "url": {"type": "string", "pattern": "^https://"}
+              }
+            },
+            {
+              "type": "object",
+              "required": ["kind"],
+              "properties": {"kind": {"const": "handler"}}
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -140,3 +140,80 @@ scripts/sync-upstreams.sh          # 각 업스트림의 새 커밋, 명세 경�
 ```
 
 이 문서의 판정은 위 스크립트가 보여주는 고정 커밋 기준이다. 업스트림이 바뀌면 표를 갱신한다.
+
+---
+
+# 모바일 확장 조사 (2단계)
+
+목표: UAPG가 모바일 앱에 **이미 등록된** 기능(AppFunctions, App Intents, 딥링크)과 앱 안·밖의 에이전트에 연결하려면 무엇을 쓸 수 있고 무엇이 막혀 있는지 1차 출처로 확인한다. 확인일 2026-12-19. 판정 표기는 위와 같다. 1차 출처는 developer.android.com, developers.google.com, developer.apple.com(문서 JSON 엔드포인트 `developer.apple.com/tutorials/data/documentation/...json` 포함), 공식 GitHub 저장소다. 보도·블로그는 "보도"로만 적고 판정 근거로 쓰지 않았다.
+
+## 요약
+
+- **Android AppFunctions**는 Android 16+의 플랫폼 API이고 Google은 이것을 "Android MCP"라고 부른다(앱이 "on-device MCP server처럼" 동작). 다만 **다른 앱의 함수를 찾고 부르는 권한(`EXECUTE_APP_FUNCTIONS` 등)은 시스템이 허가한 어시스턴트에게만 주어진다**. 일반 앱·외부 게이트웨이는 다른 앱의 AppFunctions를 직접 부를 수 없다. 자기 앱의 함수는 권한 없이 부를 수 있다.
+- **iOS App Intents**는 Siri·Apple Intelligence·Shortcuts·Spotlight가 쓰는 앱 기능 선언이다. 빌드 때 컴파일러가 메타데이터를 만들지만, **다른 앱이 남의 앱 인텐트를 나열·실행하는 공개 API는 확인되지 않았다**. 앱 사이 호출의 공개 경로는 Universal Links(URL 질의 문자열로 작은 데이터 전달)다.
+- **MCP in App Intents / iOS 27 시스템 MCP**: 2025-09 iOS 26.1 베타 코드에서 발견됐다는 보도와 "iOS 27에서 시스템 전체 기능"이라는 블로그가 있으나 **Apple 1차 문서에서는 확인 불가**.
+- 웹 쪽 연결 고리는 둘이다: Android **Digital Asset Links**(`/.well-known/assetlinks.json`), Apple **associated domains**(`/.well-known/apple-app-site-association`). 둘 다 "이 도메인이 이 앱(서명 키·팀 ID)을 보증한다"를 말하며, 딥링크로 열 수 있는 URL 패턴(Android 15+ `dynamic_app_link_components`, Apple `components`)을 담는다. UAPG 탐색 엔진이 그대로 읽을 수 있다.
+- 결론(설계에 미친 영향): 외부 게이트웨이가 OS 경로로 앱 기능을 부를 길은 없다. 그래서 UAPG Mobile Extension은 **앱 안에 들어가는 브리지**(앱이 자기 AppFunctions/App Intents를 자기 권한으로 부름)가 게이트웨이에 **바깥으로 연결**하고, 앱이 노출할 기능을 "Mobile App Card"로 선언하는 구조로 간다. 도메인 소유 증명은 assetlinks/AASA를 재사용한다.
+
+## Android AppFunctions
+
+| 항목 | 판정 | 1차 출처의 내용 | 출처 |
+|---|---|---|---|
+| 지원 버전·상태 | 확인됨 | "AppFunctions is available on devices running Android 16 or higher." 문서 상단에 "experimental preview ... subject to change" 경고. 일부 탐색 API(`searchAppFunctions`, `observeAppFunctions`, `getAppFunctionStates`)는 레퍼런스에 "Added in API level 37"로 적혀 있어 개요의 "Android 16+"와 어긋난다. | [Overview](https://developer.android.com/ai/appfunctions), [AppFunctionManager](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager) |
+| Jetpack 라이브러리 | 확인됨 | `androidx.appfunctions:appfunctions`, `-compiler`(KSP), `-testing`. 안정판 1.0.0(2026-11-18), 최신 1.1.0-alpha02(2026-12-16). | [release notes](https://developer.android.com/jetpack/androidx/releases/appfunctions) |
+| 선언 방식 | 확인됨 | `AppFunctionService`를 상속한 추상 클래스에 `@AppFunctionServiceEntryPoint(serviceName, appFunctionXmlFileName)`, 함수에 `@AppFunctionDeclaration(isDescribedByKDoc = true)`(1.0.0-alpha13에서 `@AppFunction`에서 이름 변경), 사용자 타입은 `@AppFunctionSerializable`. KSP가 서비스 구현과 XML 스키마를 생성하고, 매니페스트 속성 `android.app.appfunctions`로 등록해 OS가 색인한다. | Overview, release notes, [AppFunctionManager](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager) |
+| 메타데이터 | 확인됨 | `AppFunctionMetadata`: `id`(실행 요청에서 쓰는 식별자), `name`, `packageName`, `schema`(미리 정의된 스키마를 구현할 때), `parameters`, `response`, `description`, `deprecation`, `scope`, `accessLevel`, `behaviorHints`(1.1.0-alpha02). 활성 여부는 메타데이터가 아니라 `getAppFunctionStates`의 `AppFunctionState.isEnabled`(1.0.0-alpha11에서 이동). | [AppFunctionMetadata](https://developer.android.com/reference/kotlin/androidx/appfunctions/metadata/AppFunctionMetadata), release notes |
+| 실행 | 확인됨(부분) | `executeAppFunction(ExecuteAppFunctionRequest, ...)` → `ExecuteAppFunctionResponse` 또는 `AppFunctionException`. 매개변수는 `AppFunctionData`. 활성 상태일 때만 실행. activity 범위 함수는 `setActivityId` 필요. 요청·응답 필드 이름 전체는 확인하지 않았다. adb로 `cmd app_function list-app-functions` / `execute-app-function`(JSON 매개변수) 시험 가능(Android 17+). | AppFunctionManager, AppFunctionMetadata, Overview |
+| 권한 | 확인됨 | 다른 앱 함수: `EXECUTE_APP_FUNCTIONS`, API 37+는 `EXECUTE_APP_FUNCTIONS_SYSTEM` 또는 탐색 전용 `DISCOVER_APP_FUNCTIONS`. 자기 패키지는 권한 불필요. 접근 수준 `ACCESS_LEVEL_SELF`(100), `SYSTEM`(200), `ANDROID_TRUSTED`(300). FAQ: "privileged EXECUTE_APP_FUNCTIONS permission, which Android grants only to authorized system assistants". | Overview FAQ, AppFunctionMetadata, AppFunctionManager |
+| 사용자 통제 | 확인됨(부분) | `PROPERTY_SUPPORTS_APP_FUNCTION_USER_CONTROL`(37.2): true면 호출자에게 "always allow"를 설치 때 자동으로 주지 않는다. 사용자 승인 화면 자체는 문서에서 찾지 못했다. | AppFunctionManager |
+| "Android MCP" | 확인됨 | "an Android platform API with an accompanying Jetpack library to simplify Android MCP integration", 앱이 "on-device MCP servers"처럼 동작. 다만 온디바이스 경로가 **MCP 와이어 프로토콜(JSON-RPC)을 쓰는지는 확인 불가**(개념상의 대응). | Overview; [ADS 2026-11 글](https://developer.android.com/blog/posts/android-intelligence-system-in-app-agents-ads) |
+| Gemini 연동 | 확인됨 | Gemini 등 어시스턴트가 도구로 사용. 게시 전에는 Connected Apps Platform 개발자 프리뷰의 테스터만 사용. 로컬 시험은 "Gemini Apps Developer Mode". 프리뷰는 "selected production-ready apps in supported categories". | Overview, ADS 2026-11 글 |
+| Android intelligence system | 확인됨 | OS를 "active task orchestrator"로 보는 틀: AppFunctions(온디바이스), 원격 MCP 서버(클라우드), "Computer Control"(예정 API, OEM 사전 탑재 어시스턴트가 UI를 조작). E2E 암호화·민감한 로컬 데이터·센서·서버 없음이면 Android MCP가 권장 경로. | [intelligence-system](https://developer.android.com/ai/intelligence-system), ADS 2026-11 글 |
+
+### App Actions / shortcuts.xml
+
+| 항목 | 판정 | 내용 | 출처 |
+|---|---|---|---|
+| 상태 | 확인됨(부분) | 개요 페이지는 `shortcuts.xml`의 `<capability>`와 내장 인텐트(BII, 예: `actions.intent.START_EXERCISE`)를 현재형으로 설명한다. 폐기 표시나 AppFunctions로의 대체 언급은 **없다**. 날짜가 없는 페이지라 현재 운영 상태는 확인 불가. | [App Actions overview](https://developer.android.com/develop/devices/assistant/overview) |
+| UAPG에서의 쓰임 | — | `<capability>`는 결국 딥링크(`<intent>` + `android:data`)로 끝나므로, UAPG는 이를 딥링크 기능으로 정규화할 수 있다(앱이 카드에 옮겨 적는 방식). |  |
+
+## iOS App Intents
+
+| 항목 | 판정 | 내용 | 출처 |
+|---|---|---|---|
+| 목적·버전 | 확인됨 | "Make content and actions discoverable by Apple Intelligence and support system experiences like Siri, Spotlight, Shortcuts, and widgets." iOS 16.0+. "During compilation, the compiler generates information that Apple Intelligence, Siri, and other system features need to discover and use your intents". 생성물의 파일 형식은 공개 문서가 아니다. | [App Intents](https://developer.apple.com/documentation/appintents) |
+| App Shortcuts | 확인됨 | `AppShortcutsProvider`(iOS 16+): 앱이 미리 구성한 단축어와 문구. | [AppShortcutsProvider](https://developer.apple.com/documentation/appintents/appshortcutsprovider) |
+| 스키마(Apple Intelligence) | 확인됨 | `@AppIntent(schema: .clock.createTimer)`, `@AppEntity(schema: .audio.song)`, `.system.searchInApp` 등 도메인별 스키마. 엔티티를 Spotlight 의미 색인에 넣고(`IndexedEntity`), Siri가 정해진 문구 없이 실행. | [WWDC26 Apple Intelligence 안내](https://developer.apple.com/wwdc26/guides/apple-intelligence/), [WWDC26 240](https://developer.apple.com/videos/play/wwdc2026/240), [WWDC26 343](https://developer.apple.com/videos/play/wwdc2026/343) |
+| 사용자 확인 | 확인됨 | `requestConfirmation(...)`(iOS 16+, 일부 오버로드는 다른 오버로드로 대체 권고), `IntentDialog`, `requestValue`. 소유가 분명한 엔티티(`OwnershipProvidingEntity`)는 Siri가 확인을 생략할 수 있다. | [requestConfirmation](https://developer.apple.com/documentation/appintents/appintent/requestconfirmation(result:confirmationactionname:showprompt:)), WWDC26 343 |
+| Universal Link 열기 | 확인됨 | `OpenURLIntent`(iOS 18+): 앱의 universal link를 열어 내용을 보이는 인텐트. | [OpenURLIntent](https://developer.apple.com/documentation/appintents/openurlintent) |
+| 다른 앱이 인텐트 호출 | 확인 불가 | 남의 앱 인텐트를 나열·실행하는 공개 API는 찾지 못했다. 공개된 앱 사이 경로는 Universal Links: "Supporting universal links allows other apps to send small amounts of data directly to your app"(URL 질의 문자열). | [Allowing apps and websites to link to your content](https://developer.apple.com/documentation/xcode/allowing-apps-and-websites-to-link-to-your-content) |
+| MCP 지원 | 확인 불가 | 보도: iOS 26.1 베타 코드에 App Intents용 MCP 흔적(2025-09). 블로그 사이에 "iOS 27 시스템 전체" 대 "Xcode 27 한정" 주장이 엇갈림. Apple 1차 문서에서는 찾지 못했다. | 보도 [9to5Mac](https://9to5mac.com/2025/09/22/macos-tahoe-26-1-beta-1-mcp-integration/) (판정 근거 아님) |
+
+## 웹 기반 디스커버리
+
+| 항목 | 판정 | 내용 | 출처 |
+|---|---|---|---|
+| assetlinks.json 위치·전송 | 확인됨 | `https://<host>/.well-known/assetlinks.json`, `Content-Type: application/json`, HTTPS 필수, 301/302 리다이렉트 불가, HTTP 200만 유효(그 밖은 빈 목록). | [configure-assetlinks](https://developer.android.com/training/app-links/configure-assetlinks), [DAL getting started](https://developers.google.com/digital-asset-links/v1/getting-started) |
+| assetlinks.json 구조 | 확인됨 | 문장 배열 `[{relation: [...], target: {...}}]`. App Links 관계 `delegate_permission/common.handle_all_urls`, 자격 증명 공유 `delegate_permission/common.get_login_creds`. 앱 대상 `namespace: "android_app"`, `package_name`, `sha256_cert_fingerprints`(대문자 콜론 구분). 웹 대상 `namespace: "web"`, `site`. `include`(최대 10). | DAL statements, relation strings |
+| Dynamic App Links | 확인됨 | Android 15+: `relation_extensions["delegate_permission/common.handle_all_urls"].dynamic_app_link_components` — `/`(경로), `#`(조각), `?`(질의 사전), `exclude`. 위에서부터 첫 일치. Android 14 이하는 무시. | [verify-android-applinks](https://developer.android.com/training/app-links/verify-android-applinks) |
+| AASA 위치·전송 | 확인됨 | `https://<fqdn>/.well-known/apple-app-site-association`(확장자 없음), 유효한 인증서의 HTTPS, 리다이렉트 불가. 하위 도메인마다 따로. iOS 14+/macOS 11+는 기기가 직접 받지 않고 Apple CDN이 가져간다(개발용 `?mode=developer` 등 대체 모드). | [Supporting associated domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains) |
+| AASA 구조 | 확인됨 | `applinks.details[].appIDs`(`<팀 ID 접두사>.<번들 ID>`), `components[]`(`/`, `#`, `?`, `exclude`, `comment`), `webcredentials.apps`, `appclips.apps`. | 같은 문서 |
+
+## 모바일에서 도는 MCP·A2A
+
+| 항목 | 판정 | 내용 | 출처 |
+|---|---|---|---|
+| MCP Kotlin SDK | 확인됨 | 0.16.0. Kotlin Multiplatform(JVM, Native, JS, Wasm), 클라이언트·서버, stdio·Streamable HTTP·WebSocket(SSE는 폐기 예정). Android를 공식 대상이라고 적지는 않는다. | [kotlin-sdk](https://github.com/modelcontextprotocol/kotlin-sdk) |
+| MCP Swift SDK | 확인됨 | 1.0.0. iOS 18+, macOS 15+ 등. 클라이언트·서버, stdio·HTTP·in-memory. 2026-07-28 stateless 포함. | [swift-sdk](https://github.com/modelcontextprotocol/swift-sdk) |
+| Dart `dart_mcp` | 확인됨 | labs.dart.dev 게시, 0.5.2, "still experimental", 클라이언트·서버, **stdio만**(Streamable HTTP 미지원) → 모바일 앱에서 원격 연결용으로는 부적합. | [pub.dev/dart_mcp](https://pub.dev/packages/dart_mcp) |
+| Google AI Edge Gallery | 확인됨 | 온디바이스 모델 앱이 **MCP 클라이언트**로 Streamable HTTP 서버의 도구를 가져온다(Android 실험 기능, iOS 예정). 모바일이 MCP **서버**가 아니라 클라이언트인 사례. | [Google Developers Blog 2026-05-19](https://developers.googleblog.com/en/a-smarter-google-ai-edge-gallery-mcp-integration-notifications-and-session-continuity/) |
+| 앱 안 MCP 서버(커뮤니티) | 확인됨(낡음) | `android-mcp-sdk`: Kotlin SDK로 앱 안에 MCP 서버, WebSocket(8080)·HTTP/SSE(8081), adb 포트 포워딩으로 접근. 2025-06 이후 갱신 없음. | [android-mcp-sdk](https://kaeawc.github.io/android-mcp-sdk) |
+| A2A 모바일 SDK | 확인 불가 | a2aproject 공식 SDK는 Python, JS/TS, Java, Go, .NET, Rust. Kotlin·Swift·Dart SDK와 모바일 예제는 찾지 못했다. A2A 푸시 알림은 **클라이언트가 연 웹훅 URL로 서버가 POST**하는 방식이라 들어오는 연결을 못 받는 모바일 기기에는 그대로 맞지 않는다. | [a2aproject](https://github.com/a2aproject), `upstream/a2a/docs/specification.md` "Push Notifications" |
+
+## 설계에 주는 제약 (모바일 명세로 이어짐)
+
+1. 외부(원격·llm-os) 에이전트는 OS 경로로 앱 기능을 부를 수 없다 → **앱 안 브리지**가 자기 함수를 대신 부른다(Android: 자기 패키지 `executeAppFunction` 또는 같은 코드 직접 호출, iOS: 인텐트의 `perform()` 코드 공유).
+2. 모바일 기기는 들어오는 연결을 받기 어렵다(NAT, 백그라운드 제한) → 기기가 **바깥으로** 연결해 호출을 받아간다(long-poll, 다음에 WebSocket·푸시로 깨우기).
+3. 앱 신원은 이미 웹에 있다 → Mobile App Card의 앱 신원을 assetlinks(패키지+서명 지문)·AASA(팀 ID+번들 ID)로 **교차 확인**한다.
+4. OS 쪽 메타데이터(AppFunctionMetadata, App Intents)는 형식이 달라도 "이름·설명·매개변수 스키마·부작용·확인 필요"로 모인다 → `UnionCapability`로 정규화.
+5. 사용자 확인은 플랫폼이 이미 기기에서 한다(`requestConfirmation`, AppFunctions 사용자 통제) → 승인 증거를 **기기 키로 서명**해 게이트웨이로 돌려준다(사이클 2).
