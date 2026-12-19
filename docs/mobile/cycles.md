@@ -57,10 +57,56 @@
 - 결정: 허브는 소비자가 감독 트리에 직접 넣는다(`{Uapg.Mobile.Hub, name: ...}`). 라이브러리가 자동으로 띄우지 않는다(llm-os가 자기 정책으로 띄움).
 - 결정: Plug/Bandit은 `optional: true` 의존성. 코어(허브·카드·정규화)는 OTP만 쓴다.
 
-### 구현·시험·점검
+### 구현
 
-(구현 뒤 채운다)
+| 요구 | 구현 |
+|---|---|
+| R1 | `Uapg.Discovery.Probes`에 `:app_links`, `:apple_app_site` 추가(기본 프로브 끝에), AI Catalog 결과에 `mobile_app_cards` |
+| R2 | `Uapg.Mobile.AppCard` (`parse/1`이 문제를 한 번에 모두 돌려준다, `decode/1`은 256 KiB 제한) |
+| R3 | `Uapg.Mobile.Normalize` (`capabilities/2`, `from_app_function/1`, `from_app_intent/1`, `link_capabilities/2`) |
+| R4 | `Uapg.Mobile.Links` (`android_apps/1`, `ios_apps/1`, `verify/2`, `fetch/2`, `expand/3`) |
+| R5 | `Uapg.Mobile.Hub` (GenServer), `Uapg.Mobile.announce/4`, `Uapg.Mobile.discover/2` |
+| R6 | `Uapg.Mobile.Plug` (`:plug`가 있을 때만 컴파일) |
+
+### 시험
+
+`mix test`: 56개 통과(기존 22 + 모바일 34). 모바일 테스트는 실제 HTTP를 쓴다: 앱 웹사이트 스텁(링크 문서, AI Catalog), Bandit 위의 `Uapg.Mobile.Plug`, 그리고 브리지를 흉내 내는 `Uapg.Test.Bridge`.
+
+| 사례 | 테스트 |
+|---|---|
+| U1 llm-os가 폰 기능 호출 | `end_to_end_test.exs` "U3 + U1" (long-poll 중인 브리지가 바로 받아 실행, 결과가 `UnionTask.result`로) |
+| U2 웹사이트 탐색 | `end_to_end_test.exs` "U2" (AI Catalog 카드 검증 + assetlinks/AASA 열기 기능) |
+| U3 페어링·카드 | `end_to_end_test.exs`, `hub_test.exs` |
+| U4 폰에서 거절 | `end_to_end_test.exs` "U4", `hub_test.exs` |
+| 보안 규칙 | 코드 1회용·대소문자 무시·만료·실패 제한, 토큰 위조·폐기, 인자 검증, 다른 기기 호출 접근 차단, 미검증 앱 딥링크 차단, 템플릿 값으로 호스트 변경 불가, 마감·bye 취소, poll 수 제한, 기록 보존 기한 |
+
+Android 에뮬레이터는 쓰지 않았다(필수 아님). 실제 AppFunctions 실행은 사이클 2의 Flutter 예제에서 플랫폼 채널 자리로 남긴다.
+
+### 점검
+
+명세와 구현의 차이(고친 것):
+
+- 명세는 "승인되면 `created`로 돌아가 대기열"이라 했으나 `UnionTask`에는 `created`로 되돌아가는 전이가 없다. 대기열에 들어간 호출은 `running` + "전달됨" 표시로 바꾸고 명세 상태도·표를 고쳤다(A2A에서도 받아들인 작업은 일꾼이 집기 전부터 `WORKING`).
+- 명세는 "`changes`가 `none`이 아니면 승인"이라 했으나 코어 규칙(PRD FR-4, `UnionCapability.needs_approval?/1`)은 `irreversible`·알 수 없음만 승인. 코어 규칙에 맞췄다.
+- 명세는 AppFunctions `behaviorHints`를 `effects.changes`로 옮긴다고 했으나 그 필드 모양을 1차 출처로 확인하지 못했다. 구현대로 "알 수 없음"으로 고쳤다.
+- 페어링 코드 "상수 시간 비교" → 실제로는 SHA-256 해시로만 보관·조회. 실패 제한은 "코드별"이 아니라 게이트웨이 전체 분당 횟수. 명세를 구현에 맞췄다.
+- 카드가 하나도 받아들여지지 않을 때만 -32003 오류라는 점을 명세에 적었다.
+
+보안(고친 것): 한 기기가 long-poll을 무한히 쌓아 허브 메모리를 늘릴 수 있었다 → 기기당 2개. 끝난 호출이 영원히 남았다 → 보존 기한(기본 10분). 페어링 코드를 `Enum.random`(암호학적 난수 아님)으로 만들던 것을 `:crypto.strong_rand_bytes`로 바꿨다.
+
+업스트림과의 정합: 상태 표는 A2A 1.0 `TASK_STATE_*`, MCP tasks 확장, AG-UI interrupt(`tool_call`, `input_required`)와 맞췄다. A2A 푸시가 웹훅 전용이라 모바일에 맞지 않는 점과 AI Catalog에 모바일 항목 타입이 없는 점은 업스트림 제안 A2A-3, AIC-2(draft)로 적었다.
+
+남은 문제(사이클 2 개선 목록):
+
+1. **토큰 탈취**: bearer 토큰 하나로 기기를 흉내 낼 수 있다 → 기기 키(ES256/EdDSA)로 요청마다 서명(명세 §8.2).
+2. **폰 승인 증거 없음**: `rejected`/`completed`는 앱의 말일 뿐 → 기기 키로 서명한 승인 영수증.
+3. **페어링 실패 제한이 게이트웨이 전체**: 공격자가 실패를 쌓아 정상 페어링을 막을 수 있다 → 요청 주소별 제한(Plug에서 `remote_ip`).
+4. **앱 → 에이전트 방향 없음**(U5): `mobile/agent.send`, llm-os(OpenAI 호환 API) 핸들러.
+5. **링크 기능이 기기에 묶이지 않음**: 웹사이트 탐색에서 나온 "링크 열기" 기능을, 그 앱이 있는 페어링된 기기로 실행하는 경로.
+6. **모바일 쪽 예제 없음**(U7): Flutter 앱(Android 우선, iOS 공용 Dart).
+7. 같은 상태 반복(`input_required`를 두 번)은 지금 전이 오류다 → 메시지 갱신으로 받기.
+8. MCP 쪽 업스트림 제안(온디바이스 실행 위치, 기기 확인 필요 힌트) 검토.
 
 ## 사이클 2 → v0.3.0
 
-(사이클 1 점검의 개선 목록으로 시작)
+(위 개선 목록으로 시작)

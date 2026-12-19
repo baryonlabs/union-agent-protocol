@@ -3,7 +3,8 @@ defmodule Uapg.Discovery do
   FR-1, first slice: find out which agent protocols a site speaks.
 
   All probes run in parallel; findings come back in priority order
-  (Poppy, AI Catalog, A2A, UCP, MCP, OpenAPI by default), which is the order
+  (Poppy, AI Catalog, A2A, UCP, MCP, OpenAPI, then the mobile apps the
+  site vouches for through Android App Links and Apple associated domains), which is the order
   a caller should prefer them in. If an AI Catalog lists MCP servers or A2A
   agents at other URLs, a second parallel wave probes those, and their
   findings carry `via: :ai_catalog`. The whole result is cached per base URL for
@@ -25,7 +26,7 @@ defmodule Uapg.Discovery do
 
   alias Uapg.Discovery.{Cache, Probes}
 
-  @default_probes [:poppy, :ai_catalog, :a2a, :ucp, :mcp, :openapi]
+  @default_probes [:poppy, :ai_catalog, :a2a, :ucp, :mcp, :openapi, :app_links, :apple_app_site]
   @default_ttl 300_000
 
   defmodule Result do

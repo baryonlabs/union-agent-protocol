@@ -22,6 +22,13 @@ defmodule Uapg.Discovery.Probes do
       to the legacy `initialize` handshake (2025-11-25), as the spec's
       Backward Compatibility section describes.
     * OpenAPI: `/openapi.json`, a 3.x document.
+    * Android Digital Asset Links: `/.well-known/assetlinks.json`, HTTP 200,
+      `application/json`, apps with the App Links relation
+      (developer.android.com/training/app-links/configure-assetlinks).
+    * Apple associated domains: `/.well-known/apple-app-site-association`
+      (developer.apple.com/documentation/xcode/supporting-associated-domains).
+    * UAPG Mobile App Cards listed in an AI Catalog
+      (`application/vnd.uapg.mobile-app-card+json`, spec/mobile/README.md §4.1).
   """
 
   alias Uapg.HTTP
@@ -40,6 +47,8 @@ defmodule Uapg.Discovery.Probes do
   def run(:ucp, base, opts), do: ucp(base, opts)
   def run(:mcp, base, opts), do: mcp(base, opts)
   def run(:openapi, base, opts), do: openapi(base, opts)
+  def run(:app_links, base, opts), do: app_links(base, opts)
+  def run(:apple_app_site, base, opts), do: apple_app_site(base, opts)
 
   # --- Poppy -------------------------------------------------------------
 
@@ -129,6 +138,7 @@ defmodule Uapg.Discovery.Probes do
            entries:
              Enum.map(entries, &Map.take(&1, ["identifier", "type", "url", "displayName"])),
            mcp_endpoints: mcp_endpoints(entries, opts),
+           mobile_app_cards: mobile_app_cards(entries, opts),
            a2a_cards: for(%{"type" => @a2a_card, "url" => u} <- entries, is_binary(u), do: u)
          }}
 
@@ -167,6 +177,75 @@ defmodule Uapg.Discovery.Probes do
   end
 
   defp remotes(_), do: []
+
+  # Mobile App Cards a catalog lists, inline or fetched. Invalid cards are skipped.
+  @mobile_card Uapg.Mobile.AppCard.media_type()
+
+  defp mobile_app_cards(entries, opts) do
+    entries
+    |> Enum.filter(&(&1["type"] == @mobile_card))
+    |> Enum.take(@max_cards)
+    |> Enum.flat_map(fn
+      %{"data" => %{} = card} ->
+        parsed_card(card)
+
+      %{"url" => u} when is_binary(u) ->
+        with(
+          {:ok, card} <- get_json(u, opts, @mobile_card),
+          do: parsed_card(card),
+          else: (_ -> [])
+        )
+
+      _ ->
+        []
+    end)
+  end
+
+  defp parsed_card(card) do
+    case Uapg.Mobile.AppCard.parse(card) do
+      {:ok, c} -> [c]
+      {:error, _} -> []
+    end
+  end
+
+  # --- verified links (mobile apps) ----------------------------------------
+
+  def app_links(base, opts) do
+    url = base <> "/.well-known/assetlinks.json"
+
+    case Uapg.Mobile.Links.assetlinks(base, opts) do
+      nil ->
+        {:error, :not_found}
+
+      doc ->
+        case Uapg.Mobile.Links.android_apps(doc) do
+          [] ->
+            {:error, :no_android_apps}
+
+          apps ->
+            {:ok, %{protocol: :app_links, url: url, version: "1", document: doc, apps: apps}}
+        end
+    end
+  end
+
+  def apple_app_site(base, opts) do
+    url = base <> "/.well-known/apple-app-site-association"
+
+    case Uapg.Mobile.Links.aasa(base, opts) do
+      nil ->
+        {:error, :not_found}
+
+      doc ->
+        apps = Uapg.Mobile.Links.ios_apps(doc)
+
+        if apps == [] and not Map.has_key?(doc, "webcredentials") and
+             not Map.has_key?(doc, "appclips") do
+          {:error, :no_ios_apps}
+        else
+          {:ok, %{protocol: :apple_app_site, url: url, version: "1", document: doc, apps: apps}}
+        end
+    end
+  end
 
   # --- UCP ---------------------------------------------------------------
 

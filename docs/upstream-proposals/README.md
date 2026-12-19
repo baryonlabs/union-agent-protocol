@@ -12,10 +12,10 @@
 | 파일 | 항목 | 상태 |
 |---|---|---|
 | [mcp.md](mcp.md) | MCP-1 되돌릴 수 있음(reversibility) 힌트, MCP-2 레거시 프로브 세션 정리 | draft |
-| [a2a.md](a2a.md) | A2A-1 AgentSkill 입력·출력 스키마, A2A-2 AgentSkill 부작용 힌트 | draft |
+| [a2a.md](a2a.md) | A2A-1 AgentSkill 입력·출력 스키마, A2A-2 AgentSkill 부작용 힌트, A2A-3 웹훅을 못 여는 클라이언트(모바일)의 작업 갱신 | draft |
 | [ag-ui.md](ag-ui.md) | AGUI-1 interrupt 핵심 reason `auth_required` | draft |
 | [poppy.md](poppy.md) | POPPY-1 README 버전 표기, POPPY-2 scope_hints ↔ MCP 힌트 대응표 | draft |
-| [ai-catalog.md](ai-catalog.md) | AIC-1 Poppy·UCP 문서 타입 | draft |
+| [ai-catalog.md](ai-catalog.md) | AIC-1 Poppy·UCP 문서 타입, AIC-2 모바일 앱 기능 카드 타입 | draft |
 | [a2ui.md](a2ui.md) | A2UI-1 명세 버전 태그 | draft |
 | [ucp.md](ucp.md) | 아직 없음 | — |
 | [ap2.md](ap2.md) | 아직 없음 | — |

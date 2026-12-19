@@ -17,3 +17,16 @@ Process: GitHub issues and pull requests on `a2aproject/A2A` (`upstream/a2a/CONT
 **Evidence.** `AgentSkill` has no such field. MCP has `ToolAnnotations`; Poppy 1.0 has `scope_hints.changes`. UAPG sets `changes: :unknown` for every A2A skill and therefore requires approval for all of them.
 
 **Proposal.** An optional hints object on `AgentSkill` aligned with MCP `ToolAnnotations` (`read_only`, `destructive`, `idempotent`, `open_world`) and, if MCP-1 lands, reversibility. Same "hints, not guarantees" caveat.
+
+## A2A-3: task updates for clients that cannot host a webhook (mobile) — `draft`
+
+**Problem.** A2A's push notifications are "server-initiated HTTP POST requests to a client-provided webhook URL" (`upstream/a2a/docs/specification.md` §1 and §4.3; `TaskPushNotificationConfig.url` is REQUIRED in `specification/a2a.proto`). A phone app cannot host a reachable webhook: it sits behind carrier NAT and the OS suspends it in the background. Its options today are a held stream (`SubscribeToTask`), which the OS also cuts in the background, or polling `GetTask` per task. Neither wakes a suspended app, and per-task polling does not scale to many tasks.
+
+**Evidence.** UAPG's Mobile Extension had to add its own device-initiated long poll for this reason (`spec/mobile/README.md` §6.3). Platform push (FCM, APNs) is how mobile apps are woken, but it needs a device token, not a URL. Research: `docs/research.md` "모바일에서 도는 MCP·A2A".
+
+**Proposal.** Two options for discussion:
+
+1. Allow a push config whose target is a platform push token, e.g. `{"url": "fcm://<token>"}` or a separate `pushTarget` oneof (`webhook` | `fcm` | `apns`), with the agent (or a relay it trusts) sending a content-free wake-up, after which the client calls `GetTask`/`ListTasks`. Content-free keeps task data out of the push provider.
+2. Document polling with `ListTasks` and its `status_timestamp_after` filter (`a2a.proto` `ListTasksRequest`, field 7) as the supported pattern for clients without a webhook, so one poll covers all of a client's tasks. This already exists in 1.0; the gap is guidance, plus a long-poll hint so the server can hold the call until something changes.
+
+Check existing issues about mobile clients and push before filing.

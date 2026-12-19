@@ -73,11 +73,31 @@ defmodule Uapg.DiscoveryTest do
           Stub.json(200, %{"ucp" => %{"version" => "2026-08-25", "services" => %{}}})
         end,
         {"POST", "/mcp"} => modern_mcp(),
-        {"GET", "/openapi.json"} => fn _, _ -> Stub.json(200, @openapi) end
+        {"GET", "/openapi.json"} => fn _, _ -> Stub.json(200, @openapi) end,
+        {"GET", "/.well-known/assetlinks.json"} => fn _, _ ->
+          Stub.json(200, [
+            %{
+              "relation" => ["delegate_permission/common.handle_all_urls"],
+              "target" => %{
+                "namespace" => "android_app",
+                "package_name" => "com.example.notes",
+                "sha256_cert_fingerprints" => []
+              }
+            }
+          ])
+        end,
+        {"GET", "/.well-known/apple-app-site-association"} => fn _, _ ->
+          Stub.json(200, %{
+            "applinks" => %{"details" => [%{"appIDs" => ["ABCDE12345.com.example.notes"]}]}
+          })
+        end
       })
 
     assert {:ok, %Result{} = r} = Discovery.discover(stub.url, opts())
-    assert Result.protocols(r) == [:poppy, :ai_catalog, :a2a, :ucp, :mcp, :openapi]
+
+    assert Result.protocols(r) ==
+             [:poppy, :ai_catalog, :a2a, :ucp, :mcp, :openapi, :app_links, :apple_app_site]
+
     assert r.errors == %{}
 
     assert %{version: "1.x", skills: [%{"id" => "echo"}]} = Result.get(r, :a2a)

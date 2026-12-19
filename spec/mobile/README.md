@@ -6,9 +6,9 @@ This document specifies how mobile apps, the agents installed in them, and agent
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in RFC 2119 / RFC 8174.
 
-Background and primary sources: [docs/research.md, "모바일 확장 조사"](../../docs/research.md). The facts this design rests on:
+Background and primary sources: [docs/research.md, "모바일 확장 조사"](../../docs/research.md#모바일-확장-조사-2단계). The facts this design rests on:
 
-1. Calling another app's AppFunctions needs a privileged permission granted only to authorized system assistants; an app can always call its own. iOS has no public API to call another app's App Intents. So an outside agent cannot reach app functions through the OS. The app itself has to carry the bridge.
+1. **An outside agent cannot call another app's functions through the OS.** On Android, discovering and executing another app's AppFunctions needs `EXECUTE_APP_FUNCTIONS` (or, from API 37, `EXECUTE_APP_FUNCTIONS_SYSTEM` / `DISCOVER_APP_FUNCTIONS`), which "Android grants only to authorized system assistants"; an app can always call its own functions without a permission ([AppFunctions overview, FAQ](https://developer.android.com/ai/appfunctions), [AppFunctionManager](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager)). On iOS, App Intents are discovered by the system (Siri, Apple Intelligence, Shortcuts, Spotlight) from build-time metadata ([App Intents](https://developer.apple.com/documentation/appintents)); no public API lets one app list or perform another app's intents, and the public app-to-app path is a universal link carrying a little data in its query ([Allowing apps and websites to link to your content](https://developer.apple.com/documentation/xcode/allowing-apps-and-websites-to-link-to-your-content)). Apple MCP support in App Intents is reported in the press but not in Apple's documentation. So the app itself has to carry the bridge.
 2. Phones rarely accept inbound connections. The device connects out.
 3. The web already binds apps to domains (`assetlinks.json`, `apple-app-site-association`). Identity claims reuse that.
 
@@ -129,7 +129,7 @@ The bridge (or a build step) writes the card from what the app already declares.
 | `description` | `description` (KDoc when `isDescribedByKDoc`) | `description` / `title` | — |
 | `inputSchema` | `parameters` (type, required, description) | `@Parameter`s; `AppEntity` → `{type: string}` id; `AppEnum` → `enum` | `<parameter>` → string properties |
 | `outputSchema` | `response` | `ReturnsValue<T>` | — |
-| `effects.changes` | `behaviorHints` where present; else unknown | unknown unless the developer states it | unknown |
+| `effects.changes` | unknown (the shape of `behaviorHints`, added in 1.1.0-alpha02, is not verified yet); the developer states it | unknown unless the developer states it | unknown |
 | `confirmation` | `device` when the app sets `PROPERTY_SUPPORTS_APP_FUNCTION_USER_CONTROL` or confirms itself | `device` when `perform()` calls `requestConfirmation` | `none` |
 | lost | `scope`/activity binding (activity-scoped functions need a visible activity), `accessLevel`, `deprecation` | phrases (`AppShortcutsProvider`), `IntentDialog`, snippets, `DisplayRepresentation` images | BII semantics |
 
@@ -140,7 +140,7 @@ A gateway learns about mobile apps three ways. All three end in the same card.
 ### 4.1 From a website
 
 1. `GET /.well-known/ai-catalog.json`; entries of type `application/vnd.uapg.mobile-app-card+json` give a card by `url` or inline `data`.
-2. `GET /.well-known/assetlinks.json` and `GET /.well-known/apple-app-site-association`: apps the site vouches for, and the URL patterns they open. A site with verified links but no card still yields one **link capability per app** (`binding.kind = deeplink`, `url` = the site root, `effects` unknown).
+2. `GET /.well-known/assetlinks.json` and `GET /.well-known/apple-app-site-association`: apps the site vouches for, and the URL patterns they open. A site with verified links but no card still yields one **link capability per app**: open `https://<host><path>` in that app, with a `path` argument and unknown effects. It describes what the site vouches for; it runs only on a paired device that has the app (draft 0.2).
 
 The rules of the source documents apply: HTTPS, no redirects, HTTP 200 only, `application/json` for assetlinks.
 
@@ -216,22 +216,22 @@ The gateway owner creates a one-time pairing code (shown as text or QR in the ga
 → {"jsonrpc":"2.0","id":1,"result":{"deviceId":"dev_...","token":"...","pollWaitMs":25000}}
 ```
 
-Codes are single use, expire (default 10 minutes), and are compared in constant time. The token is shown once; the gateway stores only its SHA-256.
+Codes are single use, expire (default 10 minutes), are case-insensitive and ignore dashes and spaces, and are kept and looked up only as SHA-256 hashes. The token is shown once; the gateway stores only its SHA-256.
 
 ### 6.2 `mobile/announce`
 
-`params: {"cards": [card, ...]}` → `result: {"accepted": [{"appRef", "trust", "functions"}], "rejected": [{"appRef", "reasons"}]}`. A later announce for the same `appRef` replaces the earlier card.
+`params: {"cards": [card, ...]}` → `result: {"accepted": [{"appRef", "trust", "functions"}], "rejected": [{"appRef", "reasons"}]}`. A later announce for the same `appRef` replaces the earlier card. If no card is accepted and at least one is rejected, the response is error -32003 with the same object as `data`.
 
 ### 6.3 `mobile/poll`
 
-`params: {"waitMs": 0..25000}` → `result: {"invocations": [Invocation, ...]}`. The gateway holds the request open up to `waitMs` until at least one invocation is ready. Invocation:
+`params: {"waitMs": 0..25000}` → `result: {"invocations": [Invocation, ...]}`. The gateway holds the request open up to `waitMs` until at least one invocation is ready. A device holds at most two polls at once; a third releases the oldest with an empty list. Invocation:
 
 ```json
 {"invocationId":"inv_...","appRef":"android:com.example.notes","function":"createNote",
  "arguments":{"title":"Milk"},"deadline":"2026-12-19T13:00:00Z","approvedBy":"gateway"}
 ```
 
-A delivered invocation moves to `running`. A bridge MUST NOT run an invocation after its `deadline`, and MUST NOT run one for a function its card does not declare.
+`url` is present for `deeplink` bindings: the expanded, checked URL the bridge opens. `approvedBy` is `null` when no approval was needed. A bridge MUST NOT run an invocation after its `deadline`, and MUST NOT run one for a function its card does not declare.
 
 ### 6.4 `mobile/update`
 
@@ -255,18 +255,18 @@ An invocation is a `UnionTask`.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> created: invoke
-  created --> waiting_user: needs approval (changes ≠ none)
-  waiting_user --> created: approved → queued
+  [*] --> created: invoke (arguments valid)
+  created --> waiting_user: needs approval (irreversible / unknown)
+  created --> running: queued (none / reversible)
+  waiting_user --> running: approved → queued
   waiting_user --> rejected: denied
-  created --> running: delivered by mobile/poll
-  running --> running: working
+  running --> running: delivered by mobile/poll, working
   running --> waiting_user: input_required (device asks user)
   waiting_user --> running: working
   running --> completed: completed
   running --> failed: failed
   running --> rejected: rejected (user declined on device)
-  created --> canceled: deadline passed / bye
+  waiting_user --> canceled: deadline passed / bye
   running --> canceled: deadline passed / bye
   completed --> [*]
   failed --> [*]
@@ -274,9 +274,11 @@ stateDiagram-v2
   canceled --> [*]
 ```
 
+`created` lasts only while the gateway checks the call. A queued invocation is `running` with a separate "delivered" flag; this keeps `UnionTask`'s transitions (no way back to `created`) and matches A2A, where an accepted task is `WORKING` before any worker picks it up.
+
 | Device `status` | `UnionTask` state | A2A 1.0 | MCP tasks ext. | AG-UI |
 |---|---|---|---|---|
-| (queued, not delivered) | `created` | `TASK_STATE_SUBMITTED` | `working` | run started |
+| (queued or delivered) | `running` | `TASK_STATE_WORKING` | `working` | run started |
 | `working` | `running` | `TASK_STATE_WORKING` | `working` | — |
 | `input_required` | `waiting_user` | `TASK_STATE_INPUT_REQUIRED` | `input_required` | interrupt `input_required` |
 | gateway approval pending | `waiting_user` | `TASK_STATE_INPUT_REQUIRED` | `input_required` | interrupt `tool_call` |
@@ -287,7 +289,7 @@ stateDiagram-v2
 
 Platform errors map to `failed` with `error.code`: AppFunctions `AppFunctionInvalidArgumentException` → `invalid_argument`, `AppFunctionElementNotFoundException` → `not_found`, a disabled function → `disabled`; App Intents errors → `intent_error`.
 
-HITL: a capability whose `changes` is not `none` waits for approval at the gateway before it is queued (same rule as every UAPG capability, docs/PRD.md FR-4). `confirmation: "device"` adds the app's own prompt on the phone; the two are independent.
+HITL: a capability whose `changes` is `irreversible` or unknown waits for approval at the gateway before it is queued (same rule as every UAPG capability, docs/PRD.md FR-4); `none` and `reversible` go straight to the queue. `confirmation: "device"` adds the app's own prompt on the phone; the two are independent.
 
 ```mermaid
 sequenceDiagram
@@ -297,7 +299,7 @@ sequenceDiagram
   participant B as Bridge (app)
   A->>H: invoke android:com.example.notes#createNote {title}
   H->>H: validate args against inputSchema
-  H-->>A: UnionTask waiting_user (changes = reversible)
+  H-->>A: UnionTask waiting_user (changes = irreversible)
   U->>H: approve
   B->>H: mobile/poll
   H-->>B: invocation (approvedBy: gateway)
@@ -310,13 +312,13 @@ sequenceDiagram
 
 ### 8.1 Rules for 0.1
 
-- Pairing codes: at least 40 bits of entropy, single use, short expiry, constant-time comparison; failed attempts are limited per code.
+- Pairing codes: at least 40 bits of entropy, single use, short expiry, stored hashed; failed pairing attempts are rate limited (the reference implementation: 10 per minute per gateway).
 - Device tokens: 256-bit random, stored hashed, revocable (`mobile/bye`, or by the owner).
 - A gateway only invokes functions that the invoking device announced, with arguments that validate against `inputSchema` (type, `required`, `properties`, `enum`, `additionalProperties: false` at minimum).
 - One device cannot read, update or cancel another device's invocations.
 - `deeplink` bindings: `https` only, host in the card's verified `domains`, values percent-encoded. No other schemes (prevents a card from turning the gateway into an opener of arbitrary intents).
 - Results of `personalData` functions are not logged by the gateway.
-- Every invocation has a deadline (default 2 minutes); the bridge drops expired ones.
+- Every invocation has a deadline (default 2 minutes); the bridge drops expired ones. Finished invocations are kept for a bounded time (reference: 10 minutes), and a device holds a bounded number of polls.
 
 ### 8.2 Planned for 0.2
 
@@ -327,8 +329,8 @@ sequenceDiagram
 ## 9. Relation to existing protocols
 
 - **MCP**: a gateway MAY expose paired-device capabilities as MCP tools. `effects.changes` maps to `readOnlyHint` only for `none` (MCP has no "reversible", see docs/upstream-proposals/mcp.md MCP-1).
-- **A2A**: as skills of the gateway's Agent Card. A2A push notifications need a client webhook, which a phone cannot host; this extension's poll is the workaround (docs/upstream-proposals/a2a.md A2A-3).
-- **AI Catalog**: the card media type is a third-party entry type (docs/upstream-proposals/ai-catalog.md AIC-2).
+- **A2A**: as skills of the gateway's Agent Card. A2A push notifications need a client webhook, which a phone cannot host; this extension's poll is the workaround (docs/upstream-proposals/a2a.md A2A-3, draft).
+- **AI Catalog**: the card media type is a third-party entry type (docs/upstream-proposals/ai-catalog.md AIC-2, draft).
 - **Poppy**: `effects.changes` uses Poppy's `scope_hints.changes` scale on purpose.
 
 ## 10. Open questions
