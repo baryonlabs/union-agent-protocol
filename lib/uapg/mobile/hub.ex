@@ -19,12 +19,16 @@ defmodule Uapg.Mobile.Hub do
   finished invocation stays readable (10 min). A device may hold at most
   two polls at once; an extra poll releases the oldest with no invocations.
 
+  `:attestation` is the app attestation policy (`Uapg.Mobile.Attestation`,
+  draft 0.3 §8.3). With `mode: :required`, pairing and key rotation need
+  passing evidence, and only cards for the attested app are accepted.
+
   Device tokens and pairing codes are kept only as SHA-256 hashes.
   Arguments and results are never logged.
   """
   use GenServer
 
-  alias Uapg.Mobile.{AppCard, Links, Normalize, Proof, Schema}
+  alias Uapg.Mobile.{AppCard, Attestation, Links, Normalize, Proof, Schema}
   alias Uapg.Model.{UnionCapability, UnionTask}
 
   @code_alphabet ~c"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -55,9 +59,16 @@ defmodule Uapg.Mobile.Hub do
   def child_spec(opts),
     do: %{id: Keyword.get(opts, :name, __MODULE__), start: {__MODULE__, :start_link, [opts]}}
 
-  @doc "Create a one-time pairing code (40 bits, `XXXX-XXXX`) for the owner to show."
-  @spec create_pairing(GenServer.server()) :: {:ok, String.t()}
-  def create_pairing(hub), do: GenServer.call(hub, :create_pairing)
+  @doc """
+  Create a one-time pairing code (40 bits, `XXXX-XXXX`) for the owner to show.
+  With `device_id: id`, the code re-pairs that device (draft 0.3 §6.1): it
+  keeps its id and cards and gets a new token and key, e.g. after the phone
+  lost its key.
+  """
+  @spec create_pairing(GenServer.server(), keyword()) ::
+          {:ok, String.t()} | {:error, :unknown_device}
+  def create_pairing(hub, opts \\ []),
+    do: GenServer.call(hub, {:create_pairing, opts[:device_id]})
 
   @doc """
   Redeem a pairing code. Returns the device id and its bearer token (shown
@@ -67,10 +78,79 @@ defmodule Uapg.Mobile.Hub do
   scopes the failed-attempt limit.
   """
   @spec pair(GenServer.server(), String.t(), map(), term()) ::
-          {:ok, %{device_id: String.t(), token: String.t(), key_bound: boolean()}}
-          | {:error, :invalid_code | :rate_limited | :unsupported_key}
-  def pair(hub, code, device_info, peer \\ nil),
-    do: GenServer.call(hub, {:pair, code, device_info, peer})
+          {:ok,
+           %{
+             device_id: String.t(),
+             token: String.t(),
+             key_bound: boolean(),
+             attestation: map() | nil
+           }}
+          | {:error, :invalid_code | :rate_limited | :unsupported_key | {:attestation, term()}}
+  def pair(hub, code, device_info, peer \\ nil) do
+    # Attestation is checked in the caller's process: it can be slow (and a
+    # Play Integrity decoder calls Google), and needs no hub state.
+    policy = GenServer.call(hub, :attestation_policy)
+    jwk = Map.get(device_info, "publicKey")
+    binding = Attestation.code_binding(to_string(code))
+    att = attest(policy, device_info, jwk, &Attestation.challenge("pair", binding, &1))
+    GenServer.call(hub, {:pair, code, device_info, peer, att})
+  end
+
+  @doc """
+  Replace a device's key (draft 0.3 §6.6 `mobile/key.rotate`). `key_proof`
+  is a JWS of type `uapg-key-rotate+jwt` signed with the new key, claiming
+  `deviceId`, the old key's thumbprint `jkt` (null if the device had none)
+  and a fresh `iat`. The caller has already authenticated the request with
+  the old key. Returns a new token; the old one stops working.
+  """
+  @spec rotate_key(GenServer.server(), String.t(), map(), String.t(), keyword()) ::
+          {:ok, %{token: String.t(), attestation: map() | nil}} | {:error, term()}
+  def rotate_key(hub, device_id, new_jwk, key_proof, opts \\ []) do
+    with {:ok, old, policy, attested_app} <- GenServer.call(hub, {:device_key, device_id}),
+         {:ok, jwk} <- Proof.public_jwk(new_jwk),
+         :ok <- check_rotation_proof(key_proof, jwk, device_id, old) do
+      # A device that attested before stays the same app.
+      info = %{"attestation" => opts[:attestation], "app" => attested_app || opts[:app]}
+      att = attest(policy, info, jwk, &Attestation.challenge("rotate", device_id, &1))
+      GenServer.call(hub, {:rotate, device_id, old, jwk, att})
+    end
+  end
+
+  defp check_rotation_proof(proof, jwk, device_id, old) do
+    now = System.system_time(:second)
+
+    with {:ok, header, claims} <- Proof.verify(proof, jwk, "uapg-key-rotate+jwt"),
+         true <- Proof.public_jwk(header["jwk"] || %{}) == {:ok, jwk} || {:error, :key_mismatch},
+         true <- claims["deviceId"] == device_id || {:error, {:claim, "deviceId"}},
+         true <- claims["jkt"] == (old && Proof.thumbprint(old)) || {:error, {:claim, "jkt"}},
+         %{"iat" => iat} when is_integer(iat) <- claims,
+         true <- abs(now - iat) <= 60 || {:error, :stale} do
+      :ok
+    else
+      {:error, _} = e -> e
+      _ -> {:error, :stale}
+    end
+  end
+
+  # Verify attestation evidence if the policy asks for it. Returns nil (none
+  # sent, or mode :off), {:ok, result} or {:error, reason}.
+  defp attest(%{mode: :off}, _info, _jwk, _challenge), do: nil
+
+  defp attest(policy, info, jwk, challenge) do
+    case {Map.get(info, "attestation"), jwk} do
+      {nil, _} ->
+        nil
+
+      {_, nil} ->
+        {:error, :no_device_key}
+
+      {ev, jwk} ->
+        with {:ok, jwk} <- Proof.public_jwk(jwk),
+             app when is_binary(app) <- Map.get(info, "app") || {:error, :no_app} do
+          Attestation.verify(ev, app, jwk, challenge.(jwk), policy)
+        end
+    end
+  end
 
   @doc "The device a token belongs to, and its public JWK if it is key-bound."
   @spec authenticate(GenServer.server(), String.t()) ::
@@ -91,9 +171,14 @@ defmodule Uapg.Mobile.Hub do
   @spec receipt(GenServer.server(), String.t()) :: {:ok, map() | nil} | {:error, :not_found}
   def receipt(hub, invocation_id), do: GenServer.call(hub, {:receipt, invocation_id})
 
-  @doc "Store verified cards for a device (see `Uapg.Mobile.announce/4`). Replaces by app ref."
+  @doc """
+  Store verified cards for a device (see `Uapg.Mobile.announce/4`). Replaces
+  by app ref. Returns the cards refused under the attestation policy and the
+  app refs whose cards match the device's attested app.
+  """
   @spec put_cards(GenServer.server(), String.t(), [{AppCard.t(), Links.trust()}]) ::
-          :ok | {:error, :unknown_device}
+          {:ok, %{rejected: [{String.t(), atom()}], attested: [String.t()]}}
+          | {:error, :unknown_device}
   def put_cards(hub, device_id, cards), do: GenServer.call(hub, {:put_cards, device_id, cards})
 
   @doc "Every paired device's card functions as capabilities."
@@ -165,6 +250,7 @@ defmodule Uapg.Mobile.Hub do
        max_poll: Keyword.get(opts, :max_poll_ms, 25_000),
        max_failures: Keyword.get(opts, :max_failed_pairings, 10),
        retention: Keyword.get(opts, :retention_ms, 600_000),
+       attestation: Attestation.normalize(Keyword.get(opts, :attestation)),
        pairings: %{},
        failures: %{},
        devices: %{},
@@ -177,7 +263,11 @@ defmodule Uapg.Mobile.Hub do
   end
 
   @impl true
-  def handle_call(:create_pairing, _from, s) do
+  def handle_call({:create_pairing, device_id}, _from, s)
+      when device_id != nil and not is_map_key(s.devices, device_id),
+      do: {:reply, {:error, :unknown_device}, s}
+
+  def handle_call({:create_pairing, device_id}, _from, s) do
     # 32 symbols divide 256 evenly, so `rem` keeps the draw uniform.
     raw =
       for <<b <- :crypto.strong_rand_bytes(8)>>,
@@ -185,11 +275,59 @@ defmodule Uapg.Mobile.Hub do
         do: <<Enum.at(@code_alphabet, rem(b, 32))>>
 
     code = String.slice(raw, 0, 4) <> "-" <> String.slice(raw, 4, 4)
-    pairings = Map.put(prune(s.pairings), hash(raw), now() + s.pairing_ttl)
+    pairings = Map.put(prune(s.pairings), hash(raw), {now() + s.pairing_ttl, device_id})
     {:reply, {:ok, code}, %{s | pairings: pairings}}
   end
 
-  def handle_call({:pair, code, info, peer}, _from, s) do
+  def handle_call(:attestation_policy, _from, s), do: {:reply, s.attestation, s}
+
+  def handle_call({:device_key, id}, _from, s) do
+    case s.devices[id] do
+      nil ->
+        {:reply, {:error, :unknown_device}, s}
+
+      d ->
+        app =
+          case d.attestation do
+            %{status: :verified, result: %{app_ref: a}} -> a
+            _ -> nil
+          end
+
+        {:reply, {:ok, d.jwk, s.attestation, app}, s}
+    end
+  end
+
+  def handle_call({:rotate, id, old, jwk, att}, _from, s) do
+    d = s.devices[id]
+
+    cond do
+      d == nil or d.jwk != old ->
+        {:reply, {:error, :key_changed}, s}
+
+      s.attestation.mode == :required and not match?({:ok, _}, att) ->
+        {:reply, {:error, {:attestation, att_reason(att)}}, s}
+
+      true ->
+        token = rand(32)
+
+        d = %{
+          d
+          | jwk: jwk,
+            jtis: %{},
+            token_hash: hash(token),
+            attestation: att_record(att) || d.attestation
+        }
+
+        s = %{
+          s
+          | tokens: s.tokens |> Map.delete(s.devices[id].token_hash) |> Map.put(d.token_hash, id)
+        }
+
+        {:reply, {:ok, %{token: token, attestation: att_summary(att)}}, put_in(s.devices[id], d)}
+    end
+  end
+
+  def handle_call({:pair, code, info, peer, att}, _from, s) do
     t = now()
 
     failures =
@@ -209,16 +347,23 @@ defmodule Uapg.Mobile.Hub do
       length(mine) >= s.max_failures or total >= s.max_failures * 10 ->
         {:reply, {:error, :rate_limited}, %{s | failures: failures}}
 
-      !(s.pairings[key] && s.pairings[key] > t) ->
+      not live?(s.pairings[key], t) ->
         {:reply, {:error, :invalid_code}, %{s | failures: Map.put(failures, peer, [t | mine])}}
 
       jwk != nil and match?({:error, _}, Proof.public_jwk(jwk)) ->
         {:reply, {:error, :unsupported_key}, %{s | failures: failures}}
 
+      # A failed attestation never blocks in :optional mode; it is recorded.
+      s.attestation.mode == :required and not match?({:ok, _}, att) ->
+        {:reply, {:error, {:attestation, att_reason(att)}}, %{s | failures: failures}}
+
       true ->
-        id = "dev_" <> rand(12)
+        {_exp, rebind} = s.pairings[key]
         token = rand(32)
         jwk = if jwk, do: elem(Proof.public_jwk(jwk), 1)
+
+        old = rebind && s.devices[rebind]
+        id = if old, do: rebind, else: "dev_" <> rand(12)
 
         device = %{
           id: id,
@@ -227,18 +372,24 @@ defmodule Uapg.Mobile.Hub do
           token_hash: hash(token),
           jwk: jwk,
           jtis: %{},
-          cards: %{}
+          attestation: att_record(att),
+          cards: if(old, do: old.cards, else: %{})
         }
+
+        tokens = if old, do: Map.delete(s.tokens, old.token_hash), else: s.tokens
 
         s = %{
           s
           | pairings: Map.delete(s.pairings, key),
             devices: Map.put(s.devices, id, device),
-            tokens: Map.put(s.tokens, device.token_hash, id),
+            tokens: Map.put(tokens, device.token_hash, id),
             failures: failures
         }
 
-        {:reply, {:ok, %{device_id: id, token: token, key_bound: jwk != nil}}, s}
+        {:reply,
+         {:ok,
+          %{device_id: id, token: token, key_bound: jwk != nil, attestation: att_summary(att)}},
+         s}
     end
   end
 
@@ -280,9 +431,19 @@ defmodule Uapg.Mobile.Hub do
         {:reply, {:error, :unknown_device}, s}
 
       d ->
-        new = Map.new(cards, fn {card, trust} -> {card.app_ref, {card, trust}} end)
-        d = %{d | cards: Map.merge(d.cards, new)}
-        {:reply, :ok, put_in(s.devices[device_id], d)}
+        {ok, rejected} =
+          Enum.reduce(cards, {[], []}, fn {card, trust}, {ok, rej} ->
+            attested = attested?(card, d.attestation)
+
+            if s.attestation.mode == :required and not attested,
+              do: {ok, [{card.app_ref, :not_attested} | rej]},
+              else: {[{card.app_ref, {%{card | attested: attested}, trust}} | ok], rej}
+          end)
+
+        d = %{d | cards: Map.merge(d.cards, Map.new(ok))}
+        attested = for {ref, {%{attested: true}, _}} <- ok, do: ref
+        reply = %{rejected: Enum.reverse(rejected), attested: attested}
+        {:reply, {:ok, reply}, put_in(s.devices[device_id], d)}
     end
   end
 
@@ -291,7 +452,15 @@ defmodule Uapg.Mobile.Hub do
       for {id, d} <- s.devices,
           {_ref, {card, trust}} <- d.cards,
           cap <- Normalize.capabilities(card, endpoint: "device:" <> id) do
-        update_in(cap.source.native, &Map.merge(&1, %{device_id: id, trust: trust}))
+        update_in(
+          cap.source.native,
+          &Map.merge(&1, %{
+            device_id: id,
+            trust: trust,
+            attested: card.attested,
+            signed_by: card.signed_by
+          })
+        )
       end
 
     {:reply, caps, s}
@@ -304,6 +473,8 @@ defmodule Uapg.Mobile.Hub do
           device_id: id,
           name: d.name,
           platform: d.platform,
+          key_bound: d.jwk != nil,
+          attestation: d.attestation,
           apps: for({ref, {_c, trust}} <- d.cards, do: {ref, trust})
         }
       end
@@ -753,8 +924,57 @@ defmodule Uapg.Mobile.Hub do
 
   defp prune(pairings) do
     t = now()
-    Map.reject(pairings, fn {_, exp} -> exp <= t end)
+    Map.reject(pairings, fn {_, {exp, _}} -> exp <= t end)
   end
+
+  defp live?({exp, _device}, t), do: exp > t
+  defp live?(_, _), do: false
+
+  # What the hub keeps about an attestation, and what the device is told.
+  defp att_record(nil), do: nil
+  defp att_record({:ok, r}), do: %{status: :verified, result: r}
+
+  defp att_record({:error, {:untrusted_root, r}}),
+    do: %{status: :failed, reason: :untrusted_root, result: r}
+
+  defp att_record({:error, why}), do: %{status: :failed, reason: why}
+
+  defp att_summary(nil), do: nil
+
+  defp att_summary({:ok, r}),
+    do: %{"status" => "verified", "format" => r.format, "level" => to_string(r.level)}
+
+  defp att_summary({:error, {why, _}}) when is_atom(why),
+    do: %{"status" => "failed", "reason" => to_string(why)}
+
+  defp att_summary({:error, why}) when is_atom(why),
+    do: %{"status" => "failed", "reason" => to_string(why)}
+
+  defp att_summary({:error, why}), do: %{"status" => "failed", "reason" => inspect(why)}
+
+  defp att_reason(nil), do: :missing
+  defp att_reason({:error, {why, _}}) when is_atom(why), do: why
+  defp att_reason({:error, why}), do: why
+
+  # A card is attested when the device's verified attestation names its app
+  # and, if both state signing certificates, they share one.
+  defp attested?(card, %{status: :verified, result: %{app_ref: ref} = r}) do
+    card.app_ref == ref and
+      case {card.signing_certs, Map.get(r, :signing_digests, [])} do
+        {[], _} ->
+          true
+
+        {_, []} ->
+          true
+
+        {certs, digests} ->
+          not MapSet.disjoint?(MapSet.new(certs, &hex/1), MapSet.new(digests, &hex/1))
+      end
+  end
+
+  defp attested?(_card, _att), do: false
+
+  defp hex(d), do: d |> String.replace(":", "") |> String.downcase()
 
   defp now, do: System.monotonic_time(:millisecond)
   defp hash(s), do: :crypto.hash(:sha256, s)
