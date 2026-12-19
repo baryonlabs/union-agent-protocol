@@ -1,0 +1,11 @@
+Union Agent Protocol Gateway (UAPG)
+Copyright 2026 Baryon Labs and contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The upstream/ directory holds git submodules that point at the upstream
+protocol repositories. Their contents are not part of this product's source
+and stay under their own licenses; see docs/licenses.md.
+
+"Personal Agent Protocol" and "Poppy" are names of the Personal Agent
+Protocol project and are used here only to refer to that protocol.
