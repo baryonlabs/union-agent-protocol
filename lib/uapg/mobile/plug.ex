@@ -13,14 +13,16 @@ if Code.ensure_loaded?(Plug) do
     Used standalone, it answers only `opts[:path]` (default
     `"/uapg/mobile/rpc"`); under `forward` it answers the forwarded path.
     Options: `:hub` (required), `:path`, `:announce` (options for
-    `Uapg.Mobile.announce/4`), `:max_body` (default 300 KB).
+    `Uapg.Mobile.announce/4`), `:max_body` (default 300 KB), `:agents`
+    (`%{id => {module, opts}}`, see `Uapg.Mobile.Agent`), `:public_url`
+    (the URL devices use, for proof checking behind a proxy).
 
     Only compiled when `:plug` is available; the rest of UAPG needs only OTP.
     """
     @behaviour Plug
     import Plug.Conn
 
-    alias Uapg.Mobile.Hub
+    alias Uapg.Mobile.{Hub, Proof}
 
     # JSON-RPC error codes, spec/mobile/README.md §6.
     @unauthorized -32001
@@ -28,6 +30,8 @@ if Code.ensure_loaded?(Plug) do
     @card_rejected -32003
     @unknown_invocation -32004
     @bad_transition -32005
+    @agent_failed -32006
+    @receipt -32007
     @invalid_params -32602
 
     @impl true
@@ -36,7 +40,10 @@ if Code.ensure_loaded?(Plug) do
         hub: Keyword.fetch!(opts, :hub),
         path: Keyword.get(opts, :path, "/uapg/mobile/rpc"),
         announce: Keyword.get(opts, :announce, []),
-        max_body: Keyword.get(opts, :max_body, 300_000)
+        max_body: Keyword.get(opts, :max_body, 300_000),
+        agents:
+          Map.new(Keyword.get(opts, :agents, %{}), fn {id, {mod, aopts}} -> {id, {mod, aopts}} end),
+        public_url: Keyword.get(opts, :public_url)
       }
     end
 
@@ -58,7 +65,7 @@ if Code.ensure_loaded?(Plug) do
           case JSON.decode(body) do
             {:ok, %{"jsonrpc" => "2.0", "method" => m} = req} when is_binary(m) ->
               params = Map.get(req, "params", %{})
-              reply(conn, req["id"], dispatch(m, params, conn, o))
+              reply(conn, req["id"], dispatch(m, params, conn, body, o))
 
             {:ok, _} ->
               reply(conn, nil, {:error, -32600, "Invalid Request"})
@@ -75,25 +82,30 @@ if Code.ensure_loaded?(Plug) do
       end
     end
 
-    defp dispatch("mobile/pair", %{"code" => code} = p, _conn, o) when is_binary(code) do
+    defp dispatch("mobile/pair", %{"code" => code} = p, conn, _body, o) when is_binary(code) do
       device = if is_map(p["device"]), do: p["device"], else: %{}
+      device = if p["publicKey"], do: Map.put(device, "publicKey", p["publicKey"]), else: device
 
-      case Hub.pair(o.hub, code, device) do
-        {:ok, %{device_id: id, token: t}} ->
-          {:ok, %{"deviceId" => id, "token" => t, "pollWaitMs" => 25_000}}
+      case Hub.pair(o.hub, code, device, conn.remote_ip) do
+        {:ok, %{device_id: id, token: t, key_bound: bound}} ->
+          {:ok, %{"deviceId" => id, "token" => t, "keyBound" => bound, "pollWaitMs" => 25_000}}
 
         {:error, :rate_limited} ->
           {:error, @bad_code, "Too many pairing attempts"}
+
+        {:error, :unsupported_key} ->
+          {:error, @invalid_params, "publicKey must be a P-256 or Ed25519 JWK"}
 
         {:error, _} ->
           {:error, @bad_code, "Pairing code invalid, used or expired"}
       end
     end
 
-    defp dispatch("mobile/pair", _p, _conn, _o), do: {:error, @invalid_params, "code required"}
+    defp dispatch("mobile/pair", _p, _conn, _body, _o),
+      do: {:error, @invalid_params, "code required"}
 
-    defp dispatch(method, params, conn, o) do
-      with {:ok, device_id} <- authenticate(conn, o) do
+    defp dispatch(method, params, conn, body, o) do
+      with {:ok, device_id} <- authenticate(conn, body, o) do
         authed(method, params, device_id, o)
       end
     end
@@ -117,10 +129,58 @@ if Code.ensure_loaded?(Plug) do
     defp authed("mobile/update", %{"invocationId" => id, "status" => st} = p, device_id, o)
          when is_binary(id) and is_binary(st) do
       case Hub.update(o.hub, device_id, id, st, p) do
-        {:ok, task} -> {:ok, %{"state" => Atom.to_string(task.state)}}
-        {:error, :unknown_invocation} -> {:error, @unknown_invocation, "Unknown invocation"}
-        {:error, {:unknown_status, _}} -> {:error, @invalid_params, "Unknown status"}
-        {:error, _} -> {:error, @bad_transition, "Invalid status transition"}
+        {:ok, task} ->
+          {:ok, %{"state" => Atom.to_string(task.state)}}
+
+        {:error, :unknown_invocation} ->
+          {:error, @unknown_invocation, "Unknown invocation"}
+
+        {:error, :receipt_required} ->
+          {:error, @receipt, "A signed approval receipt is required"}
+
+        {:error, {:bad_receipt, _}} ->
+          {:error, @receipt, "Invalid approval receipt"}
+
+        {:error, :receipt_mismatch} ->
+          {:error, @receipt, "Receipt decision does not match status"}
+
+        {:error, :receipt_without_key} ->
+          {:error, @receipt, "Device has no key for receipts"}
+
+        {:error, {:unknown_status, _}} ->
+          {:error, @invalid_params, "Unknown status"}
+
+        {:error, _} ->
+          {:error, @bad_transition, "Invalid status transition"}
+      end
+    end
+
+    defp authed("mobile/agent.list", _p, _device_id, o) do
+      {:ok,
+       %{
+         "agents" =>
+           for {id, {_mod, opts}} <- o.agents do
+             %{"id" => id, "description" => Keyword.get(opts, :description, "")}
+           end
+       }}
+    end
+
+    defp authed("mobile/agent.send", %{"agent" => id, "message" => %{} = msg} = p, device_id, o)
+         when is_binary(id) do
+      ctx = %{
+        device_id: device_id,
+        context_id: p["contextId"],
+        history: if(is_list(p["history"]), do: Enum.take(p["history"], -20), else: [])
+      }
+
+      with {:ok, {mod, opts}} <- Map.fetch(o.agents, id),
+           text when text != "" <- Uapg.Mobile.Agent.text(msg),
+           {:ok, reply} <- mod.send_message(msg, ctx, opts) do
+        {:ok, %{"message" => reply, "contextId" => p["contextId"]}}
+      else
+        :error -> {:error, @invalid_params, "Unknown agent"}
+        "" -> {:error, @invalid_params, "message needs a text part"}
+        {:error, _} -> {:error, @agent_failed, "Agent failed"}
       end
     end
 
@@ -130,7 +190,7 @@ if Code.ensure_loaded?(Plug) do
     end
 
     defp authed(m, _p, _device_id, _o)
-         when m in ["mobile/announce", "mobile/update"],
+         when m in ["mobile/announce", "mobile/update", "mobile/agent.send"],
          do: {:error, @invalid_params, "Invalid params"}
 
     defp authed(_m, _p, _device_id, _o), do: {:error, -32601, "Method not found"}
@@ -154,13 +214,41 @@ if Code.ensure_loaded?(Plug) do
         else: {:ok, result}
     end
 
-    defp authenticate(conn, o) do
+    # Bearer token, plus a proof signed with the device key when the device
+    # registered one at pairing (draft 0.2 §8.2). The proof's htu is the URL
+    # the device called: `:public_url` when behind a proxy, else this request's.
+    defp authenticate(conn, body, o) do
       with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
-           {:ok, id} <- Hub.authenticate(o.hub, String.trim(token)) do
+           token = String.trim(token),
+           {:ok, id, jwk} <- Hub.authenticate(o.hub, token),
+           :ok <- check_proof(conn, jwk, id, token, body, o) do
         {:ok, id}
       else
+        {:error, :proof, why} -> {:error, @unauthorized, "Invalid proof: #{inspect(why)}"}
         _ -> {:error, @unauthorized, "Unauthorized"}
       end
+    end
+
+    defp check_proof(_conn, nil, _id, _token, _body, _o), do: :ok
+
+    defp check_proof(conn, jwk, id, token, body, o) do
+      req = %{method: "POST", url: o.public_url || proof_url(conn), token: token, body: body}
+
+      with [proof] <- get_req_header(conn, "dpop"),
+           {:ok, jti} <- Proof.verify_request(proof, jwk, req),
+           :ok <- Hub.use_jti(o.hub, id, jti) do
+        :ok
+      else
+        [] -> {:error, :proof, :missing}
+        {:error, why} -> {:error, :proof, why}
+        _ -> {:error, :proof, :malformed}
+      end
+    end
+
+    defp proof_url(conn) do
+      default = if conn.scheme == :https, do: 443, else: 80
+      port = if conn.port == default, do: "", else: ":#{conn.port}"
+      "#{conn.scheme}://#{conn.host}#{port}#{conn.request_path}"
     end
 
     defp clamp(n, lo, hi) when is_integer(n), do: n |> max(lo) |> min(hi)
