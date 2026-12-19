@@ -1,0 +1,10 @@
+# name	repo	branch	spec_paths (space-separated)	release_tag_regex	license
+mcp	modelcontextprotocol/modelcontextprotocol	main	schema docs/specification	^[0-9]{4}-[0-9]{2}-[0-9]{2}$	Apache-2.0 (spec; older contributions MIT, docs CC-BY-4.0)
+a2a	a2aproject/A2A	main	specification docs/specification.md	^v[0-9]+\.[0-9]+\.[0-9]+$	Apache-2.0
+ag-ui	ag-ui-protocol/ag-ui	main	docs/spec docs/concepts	^release/	MIT
+a2ui	a2ui-project/a2ui	main	specification	-	Apache-2.0
+ucp	Universal-Commerce-Protocol/ucp	main	source docs/specification	^v[0-9]{4}-	Apache-2.0
+ap2	google-agentic-commerce/AP2	main	docs/ap2 src	^v[0-9]	Apache-2.0
+poppy	personal-agent-protocol/personal-agent-protocol	main	content/versions kit/company	-	Apache-2.0 (names and logo excluded)
+ai-catalog	Agent-Card/ai-catalog	main	specification	^v[0-9]	Apache-2.0 (code) / CC-BY-4.0 (spec text)
+mcp-server-card	modelcontextprotocol/ext-server-card	main	schema.ts docs	-	Apache-2.0

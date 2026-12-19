@@ -1,0 +1,36 @@
+[submodule "upstream/mcp"]
+	path = upstream/mcp
+	url = https://github.com/modelcontextprotocol/modelcontextprotocol.git
+	shallow = true
+[submodule "upstream/a2a"]
+	path = upstream/a2a
+	url = https://github.com/a2aproject/A2A.git
+	shallow = true
+[submodule "upstream/ag-ui"]
+	path = upstream/ag-ui
+	url = https://github.com/ag-ui-protocol/ag-ui.git
+	shallow = true
+[submodule "upstream/a2ui"]
+	path = upstream/a2ui
+	url = https://github.com/a2ui-project/a2ui.git
+	shallow = true
+[submodule "upstream/ucp"]
+	path = upstream/ucp
+	url = https://github.com/Universal-Commerce-Protocol/ucp.git
+	shallow = true
+[submodule "upstream/ap2"]
+	path = upstream/ap2
+	url = https://github.com/google-agentic-commerce/AP2.git
+	shallow = true
+[submodule "upstream/poppy"]
+	path = upstream/poppy
+	url = https://github.com/personal-agent-protocol/personal-agent-protocol.git
+	shallow = true
+[submodule "upstream/ai-catalog"]
+	path = upstream/ai-catalog
+	url = https://github.com/Agent-Card/ai-catalog.git
+	shallow = true
+[submodule "upstream/mcp-server-card"]
+	path = upstream/mcp-server-card
+	url = https://github.com/modelcontextprotocol/ext-server-card.git
+	shallow = true
