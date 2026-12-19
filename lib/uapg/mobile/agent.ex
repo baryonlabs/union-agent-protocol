@@ -24,6 +24,21 @@ defmodule Uapg.Mobile.Agent do
   @callback send_message(message(), context :: map(), opts :: keyword()) ::
               {:ok, message()} | {:error, term()}
 
+  @doc """
+  Optional (draft 0.3 §6.5): like `send_message/3`, but call `emit` with each
+  piece of reply text as it is produced, then return the whole reply.
+  Endpoints fall back to `send_message/3` for agents without it.
+  """
+  @callback stream_message(
+              message(),
+              context :: map(),
+              opts :: keyword(),
+              emit :: (String.t() -> any())
+            ) ::
+              {:ok, message()} | {:error, term()}
+
+  @optional_callbacks stream_message: 4
+
   @doc "The text of a message's text parts, joined with newlines."
   @spec text(message()) :: String.t()
   def text(%{"parts" => parts}) when is_list(parts) do
@@ -36,6 +51,25 @@ defmodule Uapg.Mobile.Agent do
   end
 
   def text(_), do: ""
+
+  @doc """
+  Run `module`'s agent, streaming when it can: `emit` gets reply text pieces.
+  An agent without `stream_message/4` emits its whole reply once.
+  """
+  @spec stream(module(), message(), map(), keyword(), (String.t() -> any())) ::
+          {:ok, message()} | {:error, term()}
+  def stream(module, message, context, opts, emit) do
+    Code.ensure_loaded(module)
+
+    if function_exported?(module, :stream_message, 4) do
+      module.stream_message(message, context, opts, emit)
+    else
+      with {:ok, reply} <- module.send_message(message, context, opts) do
+        emit.(text(reply))
+        {:ok, reply}
+      end
+    end
+  end
 
   @doc "A message with one text part."
   @spec text_message(String.t(), String.t()) :: message()

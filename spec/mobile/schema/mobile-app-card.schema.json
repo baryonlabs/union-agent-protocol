@@ -20,6 +20,18 @@
         "version": {"type": "string"}
       }
     },
+    "signature": {
+      "description": "Draft 0.3 §3.2: detached ES256 JWS by a did:web signer whose host is one of `domains`.",
+      "type": "object",
+      "required": ["signer", "profile", "issuedAt", "jws"],
+      "properties": {
+        "signer": {"type": "string", "pattern": "^did:web:[A-Za-z0-9.%-]+$"},
+        "profile": {"const": "did-web-v1"},
+        "issuedAt": {"type": "string", "format": "date-time"},
+        "expiresAt": {"type": "string", "format": "date-time"},
+        "jws": {"type": "string", "pattern": "^[A-Za-z0-9_-]+\\.\\.[A-Za-z0-9_-]+$"}
+      }
+    },
     "domains": {
       "type": "array",
       "items": {"type": "string", "pattern": "^[A-Za-z0-9.-]+$"}

@@ -162,6 +162,10 @@ defmodule Uapg.Mobile.Proof do
 
   def verify(_, _, _), do: {:error, :malformed}
 
+  @doc "Check a raw JWS signature (`ES256` raw r||s, or `EdDSA`) over `input` with `jwk`."
+  @spec verify_signature(String.t(), jwk(), binary(), binary()) :: :ok | {:error, term()}
+  def verify_signature(alg, jwk, input, sig), do: safe_check_sig(alg, jwk, input, sig)
+
   # :crypto raises on keys that are not valid curve points.
   defp safe_check_sig(alg, jwk, input, sig) do
     check_sig(alg, jwk, input, sig)
@@ -222,6 +226,9 @@ defmodule Uapg.Mobile.Proof do
 
   def jwk_of({:p256, _priv, <<4, x::binary-32, y::binary-32>>}),
     do: {"ES256", %{"kty" => "EC", "crv" => "P-256", "x" => enc(x), "y" => enc(y)}}
+
+  @doc "The raw JWS signature of `input` with a key from `generate/1`."
+  def raw_signature(key, input), do: raw_sig(key, input)
 
   defp raw_sig({:ed25519, priv, _}, input),
     do: :crypto.sign(:eddsa, :none, input, [priv, :ed25519])

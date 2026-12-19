@@ -17,6 +17,11 @@ if Code.ensure_loaded?(Plug) do
     (`%{id => {module, opts}}`, see `Uapg.Mobile.Agent`), `:public_url`
     (the URL devices use, for proof checking behind a proxy).
 
+    `mobile/agent.send` with `"stream": true` and `Accept: text/event-stream`
+    answers with server-sent events, as MCP's Streamable HTTP does: one
+    `mobile/agent.delta` notification per piece of reply text, then the
+    JSON-RPC response (draft 0.3 §6.5).
+
     Only compiled when `:plug` is available; the rest of UAPG needs only OTP.
     """
     @behaviour Plug
@@ -32,6 +37,7 @@ if Code.ensure_loaded?(Plug) do
     @bad_transition -32005
     @agent_failed -32006
     @receipt -32007
+    @attestation -32008
     @invalid_params -32602
 
     @impl true
@@ -65,6 +71,7 @@ if Code.ensure_loaded?(Plug) do
           case JSON.decode(body) do
             {:ok, %{"jsonrpc" => "2.0", "method" => m} = req} when is_binary(m) ->
               params = Map.get(req, "params", %{})
+              params = if is_map(params), do: params, else: %{}
               reply(conn, req["id"], dispatch(m, params, conn, body, o))
 
             {:ok, _} ->
@@ -84,11 +91,23 @@ if Code.ensure_loaded?(Plug) do
 
     defp dispatch("mobile/pair", %{"code" => code} = p, conn, _body, o) when is_binary(code) do
       device = if is_map(p["device"]), do: p["device"], else: %{}
-      device = if p["publicKey"], do: Map.put(device, "publicKey", p["publicKey"]), else: device
+
+      device =
+        Map.merge(device, Map.take(p, ["publicKey", "app", "attestation"]))
 
       case Hub.pair(o.hub, code, device, conn.remote_ip) do
-        {:ok, %{device_id: id, token: t, key_bound: bound}} ->
-          {:ok, %{"deviceId" => id, "token" => t, "keyBound" => bound, "pollWaitMs" => 25_000}}
+        {:ok, %{device_id: id, token: t, key_bound: bound} = r} ->
+          {:ok,
+           %{
+             "deviceId" => id,
+             "token" => t,
+             "keyBound" => bound,
+             "attestation" => r.attestation,
+             "pollWaitMs" => 25_000
+           }}
+
+        {:error, {:attestation, why}} ->
+          {:error, @attestation, "Attestation required or failed: #{why}"}
 
         {:error, :rate_limited} ->
           {:error, @bad_code, "Too many pairing attempts"}
@@ -106,8 +125,52 @@ if Code.ensure_loaded?(Plug) do
 
     defp dispatch(method, params, conn, body, o) do
       with {:ok, device_id} <- authenticate(conn, body, o) do
-        authed(method, params, device_id, o)
+        accepts =
+          conn
+          |> get_req_header("accept")
+          |> Enum.any?(&String.contains?(&1, "text/event-stream"))
+
+        authed(method, params, device_id, Map.put(o, :conn_accepts_sse, accepts))
       end
+    end
+
+    # Server-sent events: deltas as notifications, then the response.
+    defp stream_agent(conn, id, mod, msg, ctx, opts, context_id) do
+      conn =
+        conn
+        |> put_resp_header("content-type", "text/event-stream")
+        |> put_resp_header("cache-control", "no-store")
+        |> send_chunked(200)
+
+      emit = fn text ->
+        note = %{
+          "jsonrpc" => "2.0",
+          "method" => "mobile/agent.delta",
+          "params" => %{"text" => text, "contextId" => context_id}
+        }
+
+        chunk(conn, "data: " <> JSON.encode!(note) <> "\n\n")
+      end
+
+      final =
+        case Uapg.Mobile.Agent.stream(mod, msg, ctx, opts, emit) do
+          {:ok, reply} ->
+            %{
+              "jsonrpc" => "2.0",
+              "id" => id,
+              "result" => %{"message" => reply, "contextId" => context_id}
+            }
+
+          {:error, _} ->
+            %{
+              "jsonrpc" => "2.0",
+              "id" => id,
+              "error" => %{"code" => @agent_failed, "message" => "Agent failed"}
+            }
+        end
+
+      {:ok, conn} = chunk(conn, "data: " <> JSON.encode!(final) <> "\n\n")
+      halt(conn)
     end
 
     defp authed("mobile/announce", %{"cards" => cards}, device_id, o) when is_list(cards) do
@@ -155,6 +218,30 @@ if Code.ensure_loaded?(Plug) do
       end
     end
 
+    defp authed(
+           "mobile/key.rotate",
+           %{"publicKey" => %{} = jwk, "keyProof" => proof} = p,
+           device_id,
+           o
+         )
+         when is_binary(proof) do
+      opts = [attestation: p["attestation"], app: p["app"]]
+
+      case Hub.rotate_key(o.hub, device_id, jwk, proof, opts) do
+        {:ok, %{token: t, attestation: att}} ->
+          {:ok, %{"token" => t, "keyBound" => true, "attestation" => att}}
+
+        {:error, {:attestation, why}} ->
+          {:error, @attestation, "Attestation required or failed: #{why}"}
+
+        {:error, :unsupported_key} ->
+          {:error, @invalid_params, "publicKey must be a P-256 or Ed25519 JWK"}
+
+        {:error, _} ->
+          {:error, @unauthorized, "Invalid key proof"}
+      end
+    end
+
     defp authed("mobile/agent.list", _p, _device_id, o) do
       {:ok,
        %{
@@ -174,9 +261,15 @@ if Code.ensure_loaded?(Plug) do
       }
 
       with {:ok, {mod, opts}} <- Map.fetch(o.agents, id),
-           text when text != "" <- Uapg.Mobile.Agent.text(msg),
-           {:ok, reply} <- mod.send_message(msg, ctx, opts) do
-        {:ok, %{"message" => reply, "contextId" => p["contextId"]}}
+           text when text != "" <- Uapg.Mobile.Agent.text(msg) do
+        if p["stream"] == true and o.conn_accepts_sse do
+          {:stream, &stream_agent(&1, &2, mod, msg, ctx, opts, p["contextId"])}
+        else
+          case mod.send_message(msg, ctx, opts) do
+            {:ok, reply} -> {:ok, %{"message" => reply, "contextId" => p["contextId"]}}
+            {:error, _} -> {:error, @agent_failed, "Agent failed"}
+          end
+        end
       else
         :error -> {:error, @invalid_params, "Unknown agent"}
         "" -> {:error, @invalid_params, "message needs a text part"}
@@ -190,7 +283,7 @@ if Code.ensure_loaded?(Plug) do
     end
 
     defp authed(m, _p, _device_id, _o)
-         when m in ["mobile/announce", "mobile/update", "mobile/agent.send"],
+         when m in ["mobile/announce", "mobile/update", "mobile/agent.send", "mobile/key.rotate"],
          do: {:error, @invalid_params, "Invalid params"}
 
     defp authed(_m, _p, _device_id, _o), do: {:error, -32601, "Method not found"}
@@ -200,7 +293,13 @@ if Code.ensure_loaded?(Plug) do
         "accepted" =>
           for(
             a <- r.accepted,
-            do: %{"appRef" => a.app_ref, "trust" => a.trust, "functions" => a.functions}
+            do: %{
+              "appRef" => a.app_ref,
+              "trust" => a.trust,
+              "functions" => a.functions,
+              "signedBy" => a.signed_by,
+              "attested" => a.attested
+            }
           ),
         "rejected" =>
           for(
@@ -253,6 +352,8 @@ if Code.ensure_loaded?(Plug) do
 
     defp clamp(n, lo, hi) when is_integer(n), do: n |> max(lo) |> min(hi)
     defp clamp(_, lo, _hi), do: lo
+
+    defp reply(conn, id, {:stream, fun}), do: fun.(conn, id)
 
     defp reply(conn, id, result) do
       body =

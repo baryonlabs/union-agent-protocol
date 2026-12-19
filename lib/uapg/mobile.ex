@@ -1,6 +1,6 @@
 defmodule Uapg.Mobile do
   @moduledoc """
-  UAPG Mobile Extension (draft 0.1, `spec/mobile/README.md`): reach the
+  UAPG Mobile Extension (draft 0.3, `spec/mobile/README.md`): reach the
   functions apps already register on a phone (Android AppFunctions, iOS App
   Intents, verified links) and the agents inside those apps.
 
@@ -16,14 +16,20 @@ defmodule Uapg.Mobile do
     * `discover/2` - what a website says about its apps
   """
 
-  alias Uapg.Mobile.{AppCard, Hub, Links, Normalize}
+  alias Uapg.Mobile.{AppCard, CardSignature, Hub, Links, Normalize}
 
   @doc """
   Parse cards a device sent, verify each app against its domains'
   `assetlinks.json` / `apple-app-site-association`, and store the valid
   ones. Link documents are fetched in the caller's process, not the hub's.
 
-  Options are passed to `Links.fetch/2` (`:resolve`, `:timeout`).
+  A card that carries a `signature` (draft 0.3 §3.2) is accepted only if the
+  signature verifies; `require_signed: true` also rejects unsigned cards.
+  When the hub requires app attestation, cards for apps the device did not
+  attest are rejected.
+
+  Options are passed to `Links.fetch/2` and `CardSignature.verify/2`
+  (`:resolve`, `:timeout`), plus `:require_signed`.
   """
   @spec announce(GenServer.server(), String.t(), [term()], keyword()) ::
           {:ok, %{accepted: [map()], rejected: [map()]}} | {:error, :unknown_device}
@@ -33,24 +39,51 @@ defmodule Uapg.Mobile do
         {c, if(too_large?(c), do: {:error, [:too_large]}, else: AppCard.parse(c))}
       end)
 
+    parsed = Enum.map(parsed, fn {raw, r} -> {raw, check_signature(r, raw, opts)} end)
     ok = for {_raw, {:ok, card}} <- parsed, do: card
     docs = ok |> Enum.flat_map(& &1.domains) |> Links.fetch(opts)
     verified = Enum.map(ok, fn card -> {card, elem(Links.verify(card, docs), 0)} end)
 
-    with :ok <- Hub.put_cards(hub, device_id, verified) do
+    with {:ok, %{rejected: refused, attested: attested}} <-
+           Hub.put_cards(hub, device_id, verified) do
+      refused_refs = Map.new(refused)
+
       {:ok,
        %{
          accepted:
-           for {card, trust} <- verified do
-             %{app_ref: card.app_ref, trust: trust, functions: length(card.functions)}
+           for {card, trust} <- verified, not Map.has_key?(refused_refs, card.app_ref) do
+             %{
+               app_ref: card.app_ref,
+               trust: trust,
+               functions: length(card.functions),
+               signed_by: card.signed_by,
+               attested: card.app_ref in attested
+             }
            end,
          rejected:
            for {raw, {:error, reasons}} <- parsed do
              %{app_ref: app_ref(raw), reasons: reasons}
-           end
+           end ++ for({ref, why} <- refused, do: %{app_ref: ref, reasons: [why]})
        }}
     end
   end
+
+  defp check_signature({:ok, card}, raw, opts) do
+    case CardSignature.verify(raw, opts) do
+      {:ok, signer} ->
+        {:ok, %{card | signed_by: signer}}
+
+      :unsigned ->
+        if Keyword.get(opts, :require_signed, false),
+          do: {:error, [:unsigned]},
+          else: {:ok, card}
+
+      {:error, why} ->
+        {:error, [{:bad_signature, why}]}
+    end
+  end
+
+  defp check_signature(other, _raw, _opts), do: other
 
   defp too_large?(card) do
     byte_size(JSON.encode!(card)) > AppCard.max_bytes()
@@ -96,7 +129,11 @@ defmodule Uapg.Mobile do
 
       other_hosts = cards |> Enum.flat_map(& &1.domains) |> Enum.reject(&(&1 == host))
       all_docs = Map.put(Links.fetch(other_hosts, opts), host, docs)
-      cards = Enum.map(cards, &{&1, elem(Links.verify(&1, all_docs), 0)})
+
+      cards =
+        for card <- cards,
+            {:ok, card} <- [check_signature({:ok, card}, card.raw, opts)],
+            do: {card, elem(Links.verify(card, all_docs), 0)}
 
       caps =
         Enum.flat_map(cards, fn {card, trust} ->

@@ -130,13 +130,20 @@ defmodule Uapg.Mobile.HubTest do
     site = Stub.start(link_routes())
     {dev, _} = paired(%{hub: name, announce: [resolve: fn _ -> site.url end, timeout: 1_000]})
 
-    polls = for _ <- 1..3, do: Task.async(fn -> Hub.poll(name, dev, 300) end)
+    # Started one after another so the hub sees them in this order.
+    polls =
+      for _ <- 1..3 do
+        t = Task.async(fn -> Hub.poll(name, dev, 2_000) end)
+        Process.sleep(30)
+        t
+      end
+
     first = hd(polls)
     # The third poll releases the first one at once.
     assert {:ok, []} = Task.await(first, 500)
 
     {:ok, t} = Hub.invoke(name, dev, "android:com.example.notes#listNotes", %{})
-    results = Enum.map(tl(polls), &Task.await/1)
+    results = Enum.map(tl(polls), &Task.await(&1, 3_000))
     assert Enum.any?(results, &match?({:ok, [%{"invocationId" => _}]}, &1))
     {:ok, _} = Hub.cancel(name, t.id)
     Process.sleep(60)

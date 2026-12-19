@@ -1,6 +1,6 @@
-# UAPG Mobile Extension (draft 0.2)
+# UAPG Mobile Extension (draft 0.3)
 
-Status: **draft**, proposed by the UAPG project. Not adopted by any upstream protocol. The Mobile App Card format is unchanged from draft 0.1 and keeps `uapgMobile: "0.1"`; draft 0.2 adds device-bound proofs, approval receipts, agent messages and link/agent invocations to the transport (§6, §8). A 0.1 device (bearer token only, no key) still works against a 0.2 gateway.
+Status: **draft**, proposed by the UAPG project. Not adopted by any upstream protocol. The Mobile App Card keeps `uapgMobile: "0.1"`. Draft 0.2 added device-bound proofs, approval receipts, agent messages and link/agent invocations to the transport (§6, §8). Draft 0.3 adds an optional card `signature` (§3.2), app attestation at pairing (§8.3), key rotation and re-pairing (§6.1, §6.6), and streamed agent replies (§6.5). Every 0.3 addition is optional for the device: a 0.1 device (bearer token only, no key) and a 0.2 device still work against a 0.3 gateway, unless its owner turns on `required` attestation or `require_signed` cards.
 
 This document specifies how mobile apps, the agents installed in them, and agents elsewhere (on-device, remote, or an agent OS such as llm-os) reach each other through a UAPG gateway, reusing what apps already register with their platform: Android AppFunctions, iOS App Intents, and verified links (Digital Asset Links, associated domains).
 
@@ -115,6 +115,7 @@ Fields:
     - `{"kind": "deeplink", "url": "<https URL template>"}`: open a verified link. Level-1 RFC 6570 templates (`{name}`); values are percent-encoded. The expanded URL MUST be `https` and its host MUST be in `domains`.
     - `{"kind": "handler"}`: app code registered with the bridge under the function `id`.
 - `agents` (OPTIONAL): on-device agents the app hosts, reachable from gateway agents (§6.5).
+- `signature` (OPTIONAL, draft 0.3): the website's signature over the card (§3.2).
 
 A card MUST NOT contain secrets. A gateway MUST reject a card larger than 256 KiB or with more than 256 functions.
 
@@ -132,6 +133,28 @@ The bridge (or a build step) writes the card from what the app already declares.
 | `effects.changes` | unknown (the shape of `behaviorHints`, added in 1.1.0-alpha02, is not verified yet); the developer states it | unknown unless the developer states it | unknown |
 | `confirmation` | `device` when the app sets `PROPERTY_SUPPORTS_APP_FUNCTION_USER_CONTROL` or confirms itself | `device` when `perform()` calls `requestConfirmation` | `none` |
 | lost | `scope`/activity binding (activity-scoped functions need a visible activity), `accessLevel`, `deprecation` | phrases (`AppShortcutsProvider`), `IntentDialog`, snippets, `DisplayRepresentation` images | BII semantics |
+
+### 3.2 Signed cards (draft 0.3)
+
+A card served from a website, or shipped in an app, can carry the signature of a domain that vouches for it, so a gateway can tell that the domain, not only the app, declared these functions. The shape reuses AI Catalog's signed Trust Manifests (`did:web` signer, `did-web-v1` profile, detached JWS over the RFC 8785 canonical form, [adding-trust guide](https://github.com/Agent-Card/ai-catalog/blob/main/docs/guides/adding-trust.md), [ADR-0028](https://github.com/Agent-Card/ai-catalog/blob/main/adr/0028-independent-trust-manifests-and-whole-object-signatures.md)), so one key and one `did.json` serve both.
+
+```json
+"signature": {
+  "signer": "did:web:notes.example",
+  "profile": "did-web-v1",
+  "issuedAt": "2026-12-20T00:00:00Z",
+  "expiresAt": "2027-06-20T00:00:00Z",
+  "jws": "eyJhbGciOiJFUzI1NiIsImtpZCI6...fQ..MEUCIQ..."
+}
+```
+
+- `jws` is a detached compact JWS (`<header>..<signature>`), `alg` `ES256` (raw `r‖s`). Its protected header has `typ: "uapg-mobile-app-card+jws"` and `kid: "<signer>#<fragment>"`.
+- The payload is the RFC 8785 (JCS) serialization of the whole card with `signature` present but without `signature.jws`, so `signer`, `issuedAt` and `expiresAt` are signed too.
+- `signer` MUST be `did:web:<host>` (no path), and `<host>` MUST be one of the card's `domains`: only a domain the card claims can vouch for it.
+- The verifier fetches `https://<host>/.well-known/did.json`. The `kid` MUST name a verification method listed under `assertionMethod` whose `publicKeyJwk` is an EC P-256 key.
+- `issuedAt` MUST NOT be in the future (60 s skew allowed); after `expiresAt` the signature is invalid.
+
+A gateway MUST reject a card whose signature does not verify (`reasons` includes the failure, e.g. `bad_signature`, `signer_not_a_card_domain`, `expired`). It MAY reject unsigned cards (the reference gateway's `require_signed` option). A verified signer is reported as `signedBy` in the announce result (§6.2). A signature says who declared the card; it does not replace the `assetlinks.json` / AASA check that the app on the device is the one the domain means (§4.3), nor attestation that the build is genuine (§8.3).
 
 ## 4. Discovery
 
@@ -206,6 +229,7 @@ Errors use JSON-RPC error objects. Codes:
 | -32005 | invalid status transition |
 | -32006 | agent failed or unknown (`mobile/agent.send`) |
 | -32007 | approval receipt required, invalid, or not matching the reported status (§8.2) |
+| -32008 | app attestation required or failed (§8.3; draft 0.3) |
 | -32602 | invalid params (JSON-RPC) |
 
 ### 6.1 `mobile/pair`
@@ -223,9 +247,17 @@ The gateway owner creates a one-time pairing code (shown as text or QR in the ga
 
 Codes are single use, expire (default 10 minutes), are case-insensitive and ignore dashes and spaces, and are kept and looked up only as SHA-256 hashes. The token is shown once; the gateway stores only its SHA-256. Failed attempts are limited per peer address, with a higher gateway-wide cap (§8.1).
 
+Draft 0.3 adds two OPTIONAL params and one result member:
+
+- `app`: the app ref the bridge speaks for (`android:<package>` or `ios:<TeamID.bundleID>`).
+- `attestation`: platform evidence that this app registered `publicKey` for this code (§8.3). It requires `publicKey` and `app`.
+- `result.attestation`: what the gateway recorded, `{"status":"verified","format":"android-key","level":"tee"}` or `{"status":"failed","reason":"untrusted_root"}`, or `null` when nothing was sent. Under a `required` policy a missing or failing attestation is error -32008 instead.
+
+**Re-pairing.** The owner can create a code for an existing device id (the reference hub's `create_pairing(hub, device_id: id)`). Pairing with it keeps the device id, its cards and its tasks, and replaces the token and key; the old token stops working. Use it when the device lost its key (reinstall, new phone with restored data) and cannot rotate (§6.6).
+
 ### 6.2 `mobile/announce`
 
-`params: {"cards": [card, ...]}` → `result: {"accepted": [{"appRef", "trust", "functions"}], "rejected": [{"appRef", "reasons"}]}`. A later announce for the same `appRef` replaces the earlier card. If no card is accepted and at least one is rejected, the response is error -32003 with the same object as `data`.
+`params: {"cards": [card, ...]}` → `result: {"accepted": [{"appRef", "trust", "functions", "signedBy", "attested"}], "rejected": [{"appRef", "reasons"}]}`. `signedBy` (draft 0.3) is the verified signer DID or `null` (§3.2). `attested` (draft 0.3) is true when the device's attestation names this app (for Android, also one of the card's `signingCertSha256`); under a `required` policy a card that is not attested is rejected with reason `not_attested`. A later announce for the same `appRef` replaces the earlier card. If no card is accepted and at least one is rejected, the response is error -32003 with the same object as `data`.
 
 ### 6.3 `mobile/poll`
 
@@ -255,13 +287,37 @@ The other direction: the app, or an agent inside it, talks to an agent the gatew
 - `mobile/agent.list` → `result: {"agents": [{"id", "description"}]}`.
 - `mobile/agent.send` with `params: {"agent", "message", "contextId"?, "history"?}`. `message` is an A2A-shaped message, `{"role":"user","parts":[{"text":"..."}]}`; at least one text part is required. `history` is earlier messages of the same conversation, which the device keeps (a gateway uses at most the last 20). → `result: {"message": {"role":"agent","parts":[{"text":"..."}]}, "contextId"}`. An unknown agent, or one that fails, gives -32006.
 
-The reply is synchronous: one request, one answer. A gateway agent that needs to call back into the device does so with an ordinary invocation, which goes through the same approval rules. The reference gateway's agent adapter speaks the OpenAI-compatible `POST /v1/chat/completions` that llm-os exposes.
+By default the reply is synchronous: one request, one answer. A gateway agent that needs to call back into the device does so with an ordinary invocation, which goes through the same approval rules. The reference gateway's agent adapter speaks the OpenAI-compatible `POST /v1/chat/completions` that llm-os exposes.
 
-### 6.6 `mobile/bye`
+**Streaming (draft 0.3).** A device that sends `"stream": true` in the params and `Accept: text/event-stream` on the request gets the reply as server-sent events: zero or more notifications
+
+```
+data: {"jsonrpc":"2.0","method":"mobile/agent.delta","params":{"text":"Hel","contextId":"c1"}}
+
+```
+
+followed by one event carrying the ordinary JSON-RPC response (`result` with the whole message, or `error`), after which the gateway closes the stream. The deltas concatenated equal the final message text. Without the `Accept` header the gateway ignores `stream` and answers with plain JSON, so a device can always send it. The request is authenticated and proven exactly like any other (§8.2); only the response is streamed. An agent that cannot stream sends its whole reply as one delta. The reference adapter streams from an OpenAI-compatible server (`"stream": true`, `data:` lines up to `[DONE]`).
+
+### 6.6 `mobile/key.rotate` (draft 0.3)
+
+Replaces the device key without re-pairing. The request is an ordinary authenticated request, so it carries a DPoP proof made with the **old** key (or only the token, for a device that had no key). Params:
+
+```json
+{"publicKey": {"kty":"EC","crv":"P-256","x":"...","y":"..."},
+ "keyProof": "<compact JWS>",
+ "app": "android:com.example.notes", "attestation": {...}}
+→ {"token": "...", "keyBound": true, "attestation": {"status": "verified", ...}}
+```
+
+`keyProof` is a JWS signed with the **new** key, header `typ: "uapg-key-rotate+jwt"`, `alg` as in §8.2 and `jwk` equal to `publicKey`, with claims `deviceId`, `jkt` (RFC 7638 thumbprint of the old key, or `null` if the device had none) and `iat` (within ±60 s). The two signatures together show that whoever held the old key also holds the new one. The gateway returns a new token; the old token and key stop working at once, and later proofs MUST use the new key.
+
+`app` and `attestation` work as at pairing, with purpose `rotate` (§8.3). A device that was attested as one app stays that app: the gateway checks new evidence against the app it recorded, ignoring `app`. Under a `required` policy rotation without passing evidence is -32008. An invalid `keyProof` is -32001.
+
+### 6.7 `mobile/bye`
 
 Revokes the token and drops the device's cards. Pending invocations become `canceled`.
 
-### 6.7 Local transport (informative)
+### 6.8 Local transport (informative)
 
 When the gateway runs on the same device (an on-device agent host), the same JSON-RPC MAY run over loopback HTTP bound to `127.0.0.1` or over platform IPC (an Android bound service, an iOS App Group container). Pairing still applies: loopback is reachable by every app on the device.
 
@@ -354,7 +410,7 @@ sequenceDiagram
 
 **Approval receipts.** When a function has `confirmation: "device"`, the bridge asks the user before running it and signs the answer with the same key: a compact JWS with header `typ: "uapg-receipt+jwt"` and claims `{invocationId, argumentsHash, decision: "approved"|"declined", iat}`. The gateway checks the signature against the device's key, that `invocationId` and `argumentsHash` match the invocation it queued, that `iat` is no older than 10 minutes, and that `decision` agrees with the status reported. It keeps the verified receipt with the invocation, so an audit log shows that a person on that device approved those exact arguments, not just that the app said so.
 
-What this does not give: it proves the key, not the app. A rooted phone or a modified bridge holding the key can sign anything. App attestation (Play Integrity, App Attest) as an extra claim at pairing remains future work.
+What this does not give: it proves the key, not the app. A rooted phone or a modified bridge holding the key can sign anything. App attestation (§8.3) closes part of that gap.
 
 ```mermaid
 sequenceDiagram
@@ -370,17 +426,65 @@ sequenceDiagram
   H->>H: verify receipt, store with task
 ```
 
+### 8.3 App attestation (draft 0.3)
+
+A device key (§8.2) shows that requests come from the device that paired. Attestation adds evidence from the platform that this key was registered by a genuine build of a named app, on a device the platform vouches for. It is sent once, at pairing (§6.1) and at key rotation (§6.6), as `attestation: {"format": ..., ...}`.
+
+**Challenge.** All formats sign the same statement, computed by both sides without an extra round trip:
+
+```
+challenge = SHA-256("uapg-attest-v1" || 0x00 || purpose || 0x00 || binding [|| 0x00 || jkt])
+```
+
+- `purpose` is `pair` or `rotate`.
+- `binding` for `pair` is the lowercase hex SHA-256 of the normalized pairing code (uppercase, without dashes and spaces): the code is the gateway's one-time value, and the device never sends it in clear twice. For `rotate`, `binding` is the device id.
+- `jkt` is the RFC 7638 thumbprint of the device key being registered. It is **left out for `android-key`**: Keystore takes the challenge when it generates the key, before the key and its thumbprint exist, and there the attested key is the device key itself. App Attest and Play Integrity attest something else, so their challenge names the device key.
+
+**Formats.**
+
+| `format` | Evidence | The gateway checks |
+|---|---|---|
+| `android-key` | `chain`: the Keystore certificate chain of the device key, leaf first, base64 DER ([key attestation](https://developer.android.com/privacy-and-security/security-key-attestation)) | each certificate signed by the next, all valid now, none revoked (Google's status list); the root is a Google key attestation root; the leaf key equals `publicKey`; the `KeyDescription` extension (1.3.6.1.4.1.11129.2.1.17) has `attestationChallenge` = challenge, a security level of TrustedEnvironment or StrongBox, `attestationApplicationId` naming the package (and, if the policy lists them, an allowed signing certificate digest), and a `rootOfTrust` with a locked bootloader and verified boot |
+| `apple-appattest` | `keyId`, `attestation` (base64 CBOR) from `DCAppAttestService.attestKey(_:clientDataHash:)` with `clientDataHash` = SHA-256(challenge) ([validating apps](https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server)) | `fmt` `apple-appattest`; the `x5c` chain to Apple's App Attestation Root CA; nonce extension 1.2.840.113635.100.8.2 = SHA-256(authData ‖ clientDataHash); `keyId` = SHA-256 of the credential public key; `rpIdHash` = SHA-256 of `<TeamID>.<bundleID>`; counter 0; AAGUID `appattest` or `appattestdevelop` as the policy allows |
+| `play-integrity` | `token` from a standard Play Integrity request with `requestHash` = base64url(challenge) ([standard requests](https://developer.android.com/google/play/integrity/standard)) | after decoding: `requestDetails.requestHash` and `requestPackageName`, `appIntegrity.appRecognitionVerdict` `PLAY_RECOGNIZED`, `deviceIntegrity` with `MEETS_DEVICE_INTEGRITY` ([verdicts](https://developer.android.com/google/play/integrity/verdicts)) |
+
+Play Integrity tokens can only be decoded by Google's `decodeIntegrityToken`, called with a service account of the app's Cloud project (or by the app's own key, for locally decrypted tokens). A gateway that accepts this format is configured with a decoder by its owner; the reference implementation takes a function and creates no credentials.
+
+**Policy.** The gateway owner chooses a mode:
+
+- `off` (default): evidence is ignored.
+- `optional`: evidence is verified and the result recorded (shown in `result.attestation` and the owner's device list), but never blocks.
+- `required`: pairing and key rotation fail with -32008 without passing evidence, and the device's cards for any app other than the attested one are rejected (`not_attested`).
+
+The owner can also restrict which apps pass (app ref → allowed signing certificate digests), accept Android software-level attestation (off by default: emulators and some devices attest in software under a non-Google root), relax the verified-boot check, and choose the App Attest environment.
+
+**What it does not give.** Attestation is checked once per key. A device compromised after pairing keeps its key. A trusted root says the platform vouches for the device at that time, not that it still does; a gateway that needs fresher assurance asks for re-pairing. Android key attestation roots change (Google publishes a list; the reference gateway vendors the RSA root and the EC "Key Attestation CA1"; the post-quantum root is skipped until the runtime can read ML-DSA certificates).
+
+```mermaid
+sequenceDiagram
+  participant A as App + bridge
+  participant P as Platform (Keystore / App Attest)
+  participant H as Gateway hub
+  A->>A: challenge = H("uapg-attest-v1", "pair", H(code) [, jkt])
+  A->>P: create key with challenge (Android) / attestKey(clientDataHash) (iOS)
+  P-->>A: certificate chain / attestation object
+  A->>H: mobile/pair {code, publicKey, app, attestation}
+  H->>H: recompute challenge; verify chain to platform root, app id, key
+  H-->>A: {token, keyBound, attestation: {status: verified, format, level}}
+```
+
 ## 9. Relation to existing protocols
 
 - **MCP**: a gateway MAY expose paired-device capabilities as MCP tools. `effects.changes` maps to `readOnlyHint` only for `none` (MCP has no "reversible", see docs/upstream-proposals/mcp.md MCP-1).
 - **A2A**: as skills of the gateway's Agent Card. A2A push notifications need a client webhook, which a phone cannot host; this extension's poll is the workaround (docs/upstream-proposals/a2a.md A2A-3, draft).
-- **AI Catalog**: the card media type is a third-party entry type (docs/upstream-proposals/ai-catalog.md AIC-2, draft).
+- **AI Catalog**: the card media type is a third-party entry type (docs/upstream-proposals/ai-catalog.md AIC-2, draft). Card signatures (§3.2) reuse its `did-web-v1` trust profile.
 - **Poppy**: `effects.changes` uses Poppy's `scope_hints.changes` scale on purpose.
 
 ## 10. Open questions
 
 - Push wake-up (FCM/APNs) so a bridge need not poll while the app is in the background. Needs push credentials, which this project does not create.
 - Whether a gateway on the device should speak to AppFunctions directly when it is itself a privileged assistant.
-- Card signing (JWS, as AI Catalog supports) for cards served from websites.
-- Key rotation and re-pairing without losing the device id.
-- Streaming agent replies (`mobile/agent.send` is synchronous in 0.2).
+- Per-request App Attest assertions (`generateAssertion`) instead of one attestation per key; Play Integrity on every sensitive call.
+- Signed cards with keys other than P-256 (`did-web-v1` allows more), and caching of `did.json` with revocation.
+- Streaming the other way (an on-device agent's reply to a gateway agent), and cancelling a stream.
+- Testing App Attest and hardware Keystore attestation on real devices: simulators and emulators cannot produce a trusted chain.

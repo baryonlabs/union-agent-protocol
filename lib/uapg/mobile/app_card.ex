@@ -54,6 +54,8 @@ defmodule Uapg.Mobile.AppCard do
           domains: [String.t()],
           functions: [Func.t()],
           agents: [map()],
+          signed_by: String.t() | nil,
+          attested: boolean(),
           raw: map()
         }
   @enforce_keys [:platform, :app_id, :app_ref]
@@ -67,6 +69,8 @@ defmodule Uapg.Mobile.AppCard do
     domains: [],
     functions: [],
     agents: [],
+    signed_by: nil,
+    attested: false,
     raw: %{}
   ]
 

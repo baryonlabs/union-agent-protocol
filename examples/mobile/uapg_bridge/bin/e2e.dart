@@ -40,9 +40,17 @@ Future<void> main(List<String> args) async {
   }, waitMs: 20000);
   print('served ${invs.map((i) => i.function).toList()}');
 
+  // Rotate to a new key; the next requests are signed with it.
+  await bridge.rotateKey(await UapgBridge.newKey());
+  print('rotated key; poll -> ${(await bridge.poll(waitMs: 0)).length}');
+
   if (askAgent != null) {
     print(
         'agent says: ${await bridge.ask(askAgent, 'Say hello to the phone.')}');
+    final deltas = <String>[];
+    final whole = await bridge.askStreaming(askAgent, 'Stream a greeting.',
+        onDelta: deltas.add);
+    print('agent streamed ${deltas.length} pieces: $whole');
   }
   await bridge.bye();
   exit(invs.isEmpty ? 1 : 0);
