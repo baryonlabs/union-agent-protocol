@@ -6,6 +6,10 @@ Tags and GitHub Releases are made only on commits merged to `main`, on the owner
 
 ## [Unreleased]
 
+### Fixed
+
+- Correction to the 0.4.1 entry below: `:httpc` does not hold a whole chunked body until the end. Measured with `bench/httpc_chunk_lag.escript` (OTP 28, inets 9.4): when the first chunk arrives in the same read as the response headers, `:httpc` holds that chunk until the next one arrives and then hands both on together; the chunks after it arrive on time. If the connection drops before a second chunk, the first chunk is lost (`{error, socket_closed_remotely}`). Against a chunked SSE stub sending one event a second, curl showed the first event at 0 ms and `:httpc` at 1210 ms, merged with the second. The reason for replacing `:httpc` in `Uapg.HTTP.stream_post/6` still holds. `docs/mobile/measurements.md` has the numbers.
+
 ## [0.4.1] - unreleased (hands-on, tests, measurements)
 
 ### Added

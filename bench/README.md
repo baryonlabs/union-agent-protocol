@@ -11,6 +11,7 @@
 | `server.exs` | 벤치용 게이트웨이입니다. `Uapg.Mobile.Plug`에 측정용 경로(`/bench/*`)와 카드 서명 확인용 `did.json`·`assetlinks.json`(`/sites/notes.example/...`)을 붙였습니다. 에이전트는 `bench`(즉시 답함), `stream`(16 B 조각 100개), `upstream`(`UAPG_BENCH_LLM`이 있으면 붙는 `OpenAICompat`)입니다. |
 | `mobile_bench.exs` | 클라이언트입니다. 휴대폰처럼 HTTP로 붙고, 요청마다 DPoP 증명을 직접 서명합니다. 결과는 JSON과 Markdown 표로 냅니다. `--report FILE`을 주면 저장된 JSON에서 표만 다시 그립니다. |
 | `run.sh` | 한 대에서 stub LLM, 벤치 게이트웨이, 클라이언트를 각각 다른 OS 프로세스로 띄웁니다. |
+| `httpc_chunk_lag.escript` | OTP만 쓰는 최소 재현입니다. `:httpc` stream 모드가 헤더와 같은 읽기에 들어온 첫 chunked 조각을 다음 조각까지 붙잡는 것을 보입니다. `escript bench/httpc_chunk_lag.escript [간격ms [drop]]`. 결과는 [measurements.md §1.1](../docs/mobile/measurements.md)에 있습니다. |
 | `llmos/` | llm-os(Asterinas + BEAM) 게스트 안에서 게이트웨이를 돌리는 데 쓴 스크립트입니다. |
 
 측정 항목은 다음과 같습니다.

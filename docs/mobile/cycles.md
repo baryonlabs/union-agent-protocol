@@ -269,5 +269,5 @@ v0.4.0을 기준으로 다음을 했다.
 - 실패 경로 테스트를 보강했다(`test/uapg/mobile/failure_paths_test.exs`). 대상은 만료·재사용된 proof, 잘못된 서명, 교체 전 키, 끊긴 스트림이다.
 - 호스트와 llm-os 게스트에서 게이트웨이를 실측했다([bench](../../bench/README.md)).
 
-찾은 것과 제안은 [measurements.md](measurements.md)에 있다. 가장 큰 발견은 `:httpc`가 chunked 스트림을 끝까지 모아서 넘기던 문제다. 0.4.0의 스트리밍은 vLLM·llm-os 앞에서 실제로는 흐르지 않았다. 실측은 위 개선 목록 5번(`did.json` 캐시)에 근거를 더했다. announce 시간의 대부분이 사이트 파일 가져오기였다.
+찾은 것과 제안은 [measurements.md](measurements.md)에 있다. 가장 큰 발견은 `:httpc`가 chunked 스트림의 첫 조각을 다음 조각이 올 때까지 붙잡는 문제다(헤더와 같은 읽기에 들어온 경우). 0.4.0의 스트리밍은 vLLM·llm-os 앞에서 첫 delta가 늦었고, 끊기면 그 조각을 잃었다. 처음에는 "끝까지 모아서 넘김"으로 적었으나 다시 재서 고쳤다([measurements.md §1.1](measurements.md)). 실측은 위 개선 목록 5번(`did.json` 캐시)에 근거를 더했다. announce 시간의 대부분이 사이트 파일 가져오기였다.
 

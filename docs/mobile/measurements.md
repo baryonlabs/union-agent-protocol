@@ -12,7 +12,7 @@ v0.4.0을 기준으로 다음 세 가지를 하면서 찾은 문제와 제안을
 
 | 무엇이 | 어떻게 찾았나 | 고친 곳 |
 |---|---|---|
-| **스트리밍이 실제로는 흐르지 않음.** `:httpc`의 stream 모드가 chunked 응답 본문을 끝까지 모았다가 한꺼번에 넘겼습니다. 연결이 중간에 끊기면 그때까지 받은 조각도 잃었습니다. vLLM·llm-os처럼 chunked SSE를 보내는 서버에서 `mobile/agent.delta`가 응답 끝에 몰려 나갔습니다. 예전 stub은 HTTP/1.0으로 응답해서 연결을 닫는 것으로 본문 끝을 알렸고, chunked를 쓰지 않았습니다. 그래서 e2e에서 드러나지 않았습니다. | 실패 경로 테스트(400 ms 간격 upstream)에서 첫 delta와 결과의 간격이 0이었습니다. | `Uapg.HTTP.stream_post/6`를 `:gen_tcp`/`:ssl` 위의 작은 HTTP/1.1 클라이언트로 바꿨습니다(chunked, content-length, close 지원, 접기 함수에서 중단 가능). `llm_stub.py`도 chunked로 보내게 했습니다. |
+| **스트리밍의 첫 조각이 늦게 나감.** `:httpc`의 stream 모드는 응답 헤더와 같은 읽기에 들어온 첫 chunked 조각을 다음 조각이 올 때까지 붙잡았다가 함께 넘깁니다. 그 뒤 조각은 제때 넘깁니다. 다음 조각 전에 연결이 끊기면 붙잡은 조각을 잃습니다. 그래서 vLLM·llm-os처럼 chunked SSE를 보내는 서버 앞에서 첫 `mobile/agent.delta`가 늦었고, 조각이 하나뿐인 짧은 응답은 끝에 가서야 나갔습니다. (처음에는 "끝까지 모았다가 넘김"으로 적었으나 틀렸습니다. 아래 §1.1에서 다시 쟀습니다.) 예전 stub은 HTTP/1.0으로 응답해서 연결을 닫는 것으로 본문 끝을 알렸고, chunked를 쓰지 않았습니다. 그래서 e2e에서 드러나지 않았습니다. | 실패 경로 테스트(400 ms 간격 upstream)에서 첫 delta와 결과의 간격이 0이었습니다. | `Uapg.HTTP.stream_post/6`를 `:gen_tcp`/`:ssl` 위의 작은 HTTP/1.1 클라이언트로 바꿨습니다(chunked, content-length, close 지원, 접기 함수에서 중단 가능). `llm_stub.py`도 chunked로 보내게 했습니다. |
 | **기기가 스트림 도중에 끊으면 요청 프로세스가 `MatchError`로 죽음.** 에이전트도 계속 돌았습니다. | 실패 경로 테스트 | emit이 `{:error, _}`를 돌려주면 에이전트가 멈춥니다(`Uapg.Mobile.Agent` 계약에 명시). 마지막 청크의 실패는 무시합니다. |
 | **upstream이 `[DONE]` 없이 끝나도 정상 응답으로 처리함.** | 실패 경로 테스트 | `[DONE]`이나 `finish_reason`이 없으면 `-32006`으로 끝냅니다. 명세 §6.5에 한 문장을 더했습니다. |
 | **announce의 `reasons`가 Elixir 값의 inspect 문자열이었음.** 예를 들어 `":not_attested"`, `"{:bad_signature, :bad_signature}"`였습니다. | 실습 7단계 | `"bad_signature"`, `"not_attested"`처럼 짧은 문자열로 바꿨습니다. 명세 §6.2에 형식을 적었습니다. |
@@ -20,6 +20,47 @@ v0.4.0을 기준으로 다음 세 가지를 하면서 찾은 문제와 제안을
 | 명령줄 기기가 명령을 마치고도 15초 뒤에야 끝남(keep-alive). 상태 파일을 못 쓰는 경로면 페어링 코드만 소모함. | 실습 2단계 | 바로 끝나게 했고, 상태 파일을 쓸 수 있는지 먼저 확인합니다. |
 | `device_e2e.sh`가 iOS 앱의 카드(`ios:…`)를 기다리지 않음. 통합 테스트가 작은 화면에서 키보드에 가려 실패함. | 실습 11단계(iOS 시뮬레이터) | 두 참조를 다 받게 했고, 테스트에서 키보드를 닫고 버튼을 화면 안으로 스크롤합니다. 통합 테스트에 에이전트 대화(스트리밍)도 넣었습니다. |
 | 실습용 stub 포트 18080이 흔히 쓰이는 포트라서 충돌함 | 실습 1단계 | 문서는 18095를 쓰고, stub이 뜨면 주소를 출력합니다. |
+
+### 1.1 `:httpc`가 chunked 조각을 넘기는 때 (2026-12-21 재측정)
+
+v0.4.1 CHANGELOG와 위 표의 처음 설명("`:httpc`가 chunked 본문을 끝까지 모았다가 넘김")은 틀렸습니다. 다시 잰 결과입니다. 환경은 macOS, OTP 28(erts-16.0.3), inets 9.4입니다.
+
+**`llm_stub.py`(HTTP/1.1 chunked SSE, 조각 사이 1.0 s).** 같은 요청을 curl `-N`과 `:httpc.request(..., sync: false, stream: :self)`로 보냈습니다. `:httpc` 쪽 시각은 연결 전부터 쟀습니다(`stream_start`가 209 ms). 그래서 curl보다 약 210 ms 뒤로 밀려 있습니다.
+
+| 조각 | curl 도착 | `:httpc` 도착 |
+|---|---|---|
+| 1 | 0 ms | 1210 ms (조각 2와 한 메시지, 110 B) |
+| 2 | 995 ms | 1210 ms |
+| 3 | 2004 ms | 2217 ms |
+| 4 | 3012 ms | 3235 ms |
+| 5 | 4013 ms | 4244 ms |
+| `[DONE]` | 5022 ms | 5249 ms (`stream_end`와 함께) |
+
+첫 조각만 약 1초(조각 간격만큼) 늦고, 나머지는 210 ms 차이 그대로입니다.
+
+**최소 재현: [`bench/httpc_chunk_lag.escript`](../../bench/httpc_chunk_lag.escript).** OTP만 씁니다. 로컬 `gen_tcp` 서버가 헤더와 첫 조각을 한 번에 쓰고, 이어서 1초 간격으로 조각 4개를 더 씁니다.
+
+```
+$ escript bench/httpc_chunk_lag.escript
+    88 ms  server sent  1
+    96 ms  client got   stream_start
+  1094 ms  server sent  2
+  1095 ms  client got   <<"chunk 1\nchunk 2\n">>
+  2095 ms  server sent  3
+  2105 ms  client got   <<"chunk 3\n">>
+  ...
+$ escript bench/httpc_chunk_lag.escript 1000 drop
+   249 ms  server sent  1
+   258 ms  client got   stream_start
+  1262 ms  server sent  closed
+  1266 ms  client got   {error,socket_closed_remotely}
+```
+
+- 세 번 돌려 세 번 같았습니다.
+- 헤더와 첫 조각이 다른 읽기로 들어오면 붙잡히지 않았습니다. 그래서 서버가 헤더를 첫 이벤트와 함께 내보내는지에 따라 다릅니다.
+- 원인은 inets `httpc_handler.erl`로 보입니다(추정). 헤더를 처리한 뒤 같은 읽기에 남은 본문은 `handle_http_body/2`에서 `http_chunk:decode`를 거칩니다. 디코드가 끝나지 않으면 이미 풀린 조각을 넘기지 않고 다음 소켓 데이터를 기다립니다. 이미 풀린 조각은 다음 데이터가 왔을 때 `do_handle_info`에서 넘어갑니다.
+
+게이트웨이를 `:gen_tcp`/`:ssl` 클라이언트로 바꾼 결정은 그대로 유효합니다. 첫 토큰 지연과 끊김 때의 손실은 여전히 고칠 이유입니다. 업스트림 보고 초안은 [drafts/otp-httpc-first-chunk.md](../upstream-proposals/drafts/otp-httpc-first-chunk.md)에 있습니다(게시하지 않음).
 
 ## 2. 실측을 보고 하는 제안 (구현하지 않음)
 
