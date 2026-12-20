@@ -1,0 +1,8 @@
+:inets.start(:temporary)
+{:ok, {{_, 200, _}, _, tar}} = :httpc.request(:get, {~c"http://10.0.2.2:18200/uapg.tar", []}, [], body_format: :binary); byte_size(tar)
+{:ok, files} = :erl_tar.extract({:binary, tar}, [:memory]); length(files)
+loaded = for {name, bin} <- files, String.ends_with?(to_string(name), ".beam"), do: elem(:code.load_binary(String.to_atom(Path.basename(to_string(name), ".beam")), name, bin), 0); Enum.frequencies(loaded)
+{:ok, {{_, 200, _}, _, src}} = :httpc.request(:get, {~c"http://10.0.2.2:18200/server.exs", []}, [], body_format: :binary); byte_size(src)
+Code.eval_string(src, [], file: "server.exs") |> elem(0)
+UapgBench.Server.start(8090, {0, 0, 0, 0}, "http://10.0.2.15:8090")
+UapgBench.Server.stats()

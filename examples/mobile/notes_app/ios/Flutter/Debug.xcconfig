@@ -1,1 +1,7 @@
 #include "Generated.xcconfig"
+// Debug simulator builds for Apple silicon only. Some macOS lipo builds
+// reject `lipo -verify_arch arm64 x86_64` (two architectures at once), which
+// breaks `flutter run` / `flutter build ios --simulator` with "Exited with
+// status code 255" (docs/hands-on/README.md, troubleshooting). On an Intel
+// Mac, delete this line.
+ARCHS[sdk=iphonesimulator*] = arm64

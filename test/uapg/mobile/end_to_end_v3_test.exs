@@ -93,7 +93,7 @@ defmodule Uapg.Mobile.EndToEndV3Test do
       Bridge.rpc(url, "mobile/announce", %{"cards" => [android_card(), ios_card()]}, {token, key})
 
     assert %{"appRef" => "android:com.example.notes", "attested" => true, "signedBy" => nil} = acc
-    assert %{"reasons" => [":not_attested"]} = rej
+    assert %{"reasons" => ["not_attested"]} = rej
 
     # Rotate to a key generated with a new attestation for "rotate".
     {k2, jwk2, _} = AttestFixtures.p256()

@@ -1,6 +1,6 @@
 // On-device check (Android emulator or a phone): pair with a running dev
 // gateway, let it invoke createNote, allow it in the dialog, see the note,
-// rotate the device key, unpair. On Android the key is a Keystore key whose
+// ask the gateway's agent (with UAPG_CHAT), rotate the device key, unpair. On Android the key is a Keystore key whose
 // attestation the gateway records.
 //
 //   examples/mobile/device_e2e.sh   (starts the gateway and passes the code)
@@ -14,6 +14,9 @@ const endpoint = String.fromEnvironment(
   'UAPG_ENDPOINT',
   defaultValue: 'http://10.0.2.2:4041/uapg/mobile/rpc',
 );
+
+// Set when the gateway has an agent (device_e2e.sh starts a stand-in LLM).
+const chat = bool.fromEnvironment('UAPG_CHAT');
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -50,16 +53,57 @@ void main() {
     }
     expect(find.textContaining('paired dev_'), findsOneWidget);
 
+    // Ask the gateway's agent; the reply streams into the log.
+    if (chat) {
+      for (
+        var i = 0;
+        i < 40 && find.widgetWithText(TextField, 'Message').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+      await tester.enterText(find.widgetWithText(TextField, 'Message'), 'hi');
+      await tester.tap(find.byIcon(Icons.send));
+      // Put the keyboard away so the log stays on screen (small phones).
+      FocusManager.instance.primaryFocus?.unfocus();
+      for (
+        var i = 0;
+        i < 40 &&
+            find
+                .textContaining('hello phone', skipOffstage: false)
+                .evaluate()
+                .isEmpty;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+      expect(
+        find.textContaining('hello phone', skipOffstage: false),
+        findsOneWidget,
+      );
+    }
+
     // Rotate the device key; later requests are signed with the new one.
+    await tester.ensureVisible(find.text('Rotate key'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Rotate key'));
     for (
       var i = 0;
-      i < 40 && find.textContaining('rotated key').evaluate().isEmpty;
+      i < 40 &&
+          find
+              .textContaining('rotated key', skipOffstage: false)
+              .evaluate()
+              .isEmpty;
       i++
     ) {
       await tester.pump(const Duration(milliseconds: 250));
     }
-    expect(find.textContaining('rotated key'), findsOneWidget);
+    expect(
+      find.textContaining('rotated key', skipOffstage: false),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('Unpair'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Unpair'));
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 250));

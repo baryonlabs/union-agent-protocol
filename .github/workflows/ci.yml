@@ -34,10 +34,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck scripts/*.sh examples/mobile/*.sh
+      - run: shellcheck scripts/*.sh examples/mobile/*.sh examples/mobile/hands_on/*.sh bench/*.sh bench/llmos/*.sh
 
   # The Dart bridge example, and the Elixir gateway and the Dart bridge
-  # talking over real HTTP (examples/mobile/e2e.sh).
+  # talking over real HTTP (examples/mobile/e2e.sh), the hands-on guide's
+  # steps (docs/hands-on/README.md) and a tiny benchmark run so the bench
+  # scripts keep working (its numbers mean nothing on a shared runner).
   mobile-bridge:
     runs-on: ubuntu-24.04
     steps:
@@ -62,3 +64,9 @@ jobs:
           dart analyze --fatal-infos
           dart test
       - run: examples/mobile/e2e.sh
+      - run: examples/mobile/hands_on/run.sh
+      - run: bench/run.sh
+        env:
+          LABEL: ci-smoke
+          SCALE: "0.05"
+          SESSIONS: "0,10"

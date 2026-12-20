@@ -257,7 +257,7 @@ Draft 0.3 adds two OPTIONAL params and one result member:
 
 ### 6.2 `mobile/announce`
 
-`params: {"cards": [card, ...]}` → `result: {"accepted": [{"appRef", "trust", "functions", "signedBy", "attested"}], "rejected": [{"appRef", "reasons"}]}`. `signedBy` (draft 0.3) is the verified signer DID or `null` (§3.2). `attested` (draft 0.3) is true when the device's attestation names this app (for Android, also one of the card's `signingCertSha256`); under a `required` policy a card that is not attested is rejected with reason `not_attested`. A later announce for the same `appRef` replaces the earlier card. If no card is accepted and at least one is rejected, the response is error -32003 with the same object as `data`.
+`params: {"cards": [card, ...]}` → `result: {"accepted": [{"appRef", "trust", "functions", "signedBy", "attested"}], "rejected": [{"appRef", "reasons"}]}`. `signedBy` (draft 0.3) is the verified signer DID or `null` (§3.2). `attested` (draft 0.3) is true when the device's attestation names this app (for Android, also one of the card's `signingCertSha256`); under a `required` policy a card that is not attested is rejected with reason `not_attested`. A later announce for the same `appRef` replaces the earlier card. If no card is accepted and at least one is rejected, the response is error -32003 with the same object as `data`. Each entry of `reasons` is a short snake_case string (as in the examples above), not an implementation's error term, so devices can match on it.
 
 ### 6.3 `mobile/poll`
 
@@ -296,7 +296,7 @@ data: {"jsonrpc":"2.0","method":"mobile/agent.delta","params":{"text":"Hel","con
 
 ```
 
-followed by one event carrying the ordinary JSON-RPC response (`result` with the whole message, or `error`), after which the gateway closes the stream. The deltas concatenated equal the final message text. Without the `Accept` header the gateway ignores `stream` and answers with plain JSON, so a device can always send it. The request is authenticated and proven exactly like any other (§8.2); only the response is streamed. An agent that cannot stream sends its whole reply as one delta. The reference adapter streams from an OpenAI-compatible server (`"stream": true`, `data:` lines up to `[DONE]`).
+followed by one event carrying the ordinary JSON-RPC response (`result` with the whole message, or `error`), after which the gateway closes the stream. The deltas concatenated equal the final message text. Without the `Accept` header the gateway ignores `stream` and answers with plain JSON, so a device can always send it. The request is authenticated and proven exactly like any other (§8.2); only the response is streamed. An agent that cannot stream sends its whole reply as one delta. The reference adapter streams from an OpenAI-compatible server (`"stream": true`, `data:` lines up to `[DONE]`). If the agent's own source ends before the reply is complete (for an OpenAI-compatible server: no `[DONE]` and no `finish_reason`), the final event is an `error` (-32006), not a `result`, and the deltas already sent are not a whole message. If the device closes the stream, the gateway stops the agent's work.
 
 ### 6.6 `mobile/key.rotate` (draft 0.3)
 

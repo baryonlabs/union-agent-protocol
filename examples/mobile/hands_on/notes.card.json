@@ -1,0 +1,27 @@
+{
+  "uapgMobile": "0.1",
+  "app": {
+    "platform": "android",
+    "id": "dev.baryonlabs.uapg_notes",
+    "signingCertSha256": ["AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"],
+    "name": "UAPG Notes (hands-on card)",
+    "version": "0.4.1"
+  },
+  "domains": ["notes.example"],
+  "functions": [
+    {
+      "id": "createNote",
+      "title": "Create note",
+      "description": "Create a note with a title.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {"title": {"type": "string", "minLength": 1}},
+        "required": ["title"],
+        "additionalProperties": false
+      },
+      "effects": {"changes": "reversible", "personalData": true},
+      "confirmation": "device",
+      "binding": {"kind": "handler"}
+    }
+  ]
+}

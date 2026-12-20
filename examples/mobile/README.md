@@ -9,7 +9,10 @@ Reference pieces for the [UAPG Mobile Extension](../../spec/mobile/README.md) (d
 | `dev_gateway.exs` | A local gateway (hub + endpoint) for trying it. |
 | `e2e.sh` | Cross-language check: Elixir gateway ↔ Dart bridge over HTTP, including key rotation and a streamed agent reply. |
 | `llm_stub.py` | An OpenAI-compatible stub (plain and streamed replies) that `e2e.sh` starts as the gateway's agent. |
-| `device_e2e.sh` | On-device check: the Flutter app on an emulator or phone ↔ the gateway. |
+| `device_e2e.sh` | On-device check: the Flutter app on an emulator, simulator or phone ↔ the gateway (pair, chat, invoke, rotate, unpair). |
+| `uapg_bridge/bin/uapg.dart` | A command-line device: each command is one protocol step (`pair`, `agents`, `ask`, `stream`, `announce`, `serve`, `rotate`, `bye`). |
+| `sign_card.exs` | Signs a card as `did:web:<domain>` and writes the site files `dev_gateway.exs --sites` serves. |
+| `hands_on/` | The [hands-on guide](../../docs/hands-on/README.md) (Korean) as a script: `hands_on/run.sh`. |
 
 ## Try it
 

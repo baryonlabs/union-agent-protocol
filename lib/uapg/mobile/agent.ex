@@ -28,12 +28,16 @@ defmodule Uapg.Mobile.Agent do
   Optional (draft 0.3 §6.5): like `send_message/3`, but call `emit` with each
   piece of reply text as it is produced, then return the whole reply.
   Endpoints fall back to `send_message/3` for agents without it.
+
+  `emit` returns `:ok`, or `{:error, reason}` once the device has gone
+  (it closed the stream); the agent should then stop work and return an
+  error.
   """
   @callback stream_message(
               message(),
               context :: map(),
               opts :: keyword(),
-              emit :: (String.t() -> any())
+              emit :: (String.t() -> :ok | {:error, term()})
             ) ::
               {:ok, message()} | {:error, term()}
 
@@ -56,7 +60,7 @@ defmodule Uapg.Mobile.Agent do
   Run `module`'s agent, streaming when it can: `emit` gets reply text pieces.
   An agent without `stream_message/4` emits its whole reply once.
   """
-  @spec stream(module(), message(), map(), keyword(), (String.t() -> any())) ::
+  @spec stream(module(), message(), map(), keyword(), (String.t() -> :ok | {:error, term()})) ::
           {:ok, message()} | {:error, term()}
   def stream(module, message, context, opts, emit) do
     Code.ensure_loaded(module)
