@@ -51,9 +51,15 @@ defmodule Uapg.Mobile.Agent.OpenAICompat do
     {url, headers, body} = request(message, context, opts, true)
     headers = headers ++ [{"accept", "text/event-stream"}]
 
-    fold = fn chunk, {buf, pieces} ->
+    # acc: {line buffer, reply pieces (reversed), finished?}. Stops reading
+    # when `emit` reports that the device has gone.
+    fold = fn chunk, {buf, pieces, done} ->
       {lines, rest} = split_lines(buf <> chunk)
-      {rest, Enum.reduce(lines, pieces, &sse_line(&1, &2, emit))}
+
+      case Enum.reduce_while(lines, {:cont, pieces, done}, &sse_line(&1, &2, emit)) do
+        {:cont, pieces, done} -> {rest, pieces, done}
+        {:halt, pieces, done} -> {:halt, {rest, pieces, done}}
+      end
     end
 
     case HTTP.stream_post(
@@ -61,11 +67,19 @@ defmodule Uapg.Mobile.Agent.OpenAICompat do
            headers,
            JSON.encode!(body),
            [timeout: Keyword.get(opts, :timeout, 60_000)],
-           {"", []},
+           {"", [], false},
            fold
          ) do
-      {:ok, 200, {_buf, pieces}} ->
+      {:ok, 200, {_buf, pieces, true}} ->
         {:ok, Agent.text_message(IO.iodata_to_binary(Enum.reverse(pieces)))}
+
+      # The server closed the stream without `[DONE]` or a finish reason:
+      # the reply may be cut off.
+      {:ok, 200, _} ->
+        {:error, :incomplete_stream}
+
+      {:halted, _} ->
+        {:error, :device_gone}
 
       {:ok, status, _} ->
         {:error, {:http_status, status}}
@@ -80,20 +94,36 @@ defmodule Uapg.Mobile.Agent.OpenAICompat do
     {Enum.drop(parts, -1), List.last(parts)}
   end
 
-  # One SSE line of an OpenAI-style stream: `data: {...chunk...}` or `data: [DONE]`.
-  defp sse_line("data:" <> data, pieces, emit) do
-    case JSON.decode(String.trim(data)) do
-      {:ok, %{"choices" => [%{"delta" => %{"content" => t}} | _]}}
-      when is_binary(t) and t != "" ->
-        emit.(t)
-        [t | pieces]
+  # One SSE line of an OpenAI-style stream: `data: {...chunk...}` or
+  # `data: [DONE]`. A chunk with a `finish_reason` also ends the reply.
+  defp sse_line("data:" <> data, {:cont, pieces, done}, emit) do
+    case String.trim(data) do
+      "[DONE]" ->
+        {:cont, {:cont, pieces, true}}
 
-      _ ->
-        pieces
+      json ->
+        case JSON.decode(json) do
+          {:ok, %{"choices" => [choice | _]}} when is_map(choice) ->
+            done = done or is_binary(choice["finish_reason"])
+
+            case choice do
+              %{"delta" => %{"content" => t}} when is_binary(t) and t != "" ->
+                case emit.(t) do
+                  {:error, _} -> {:halt, {:halt, [t | pieces], done}}
+                  _ -> {:cont, {:cont, [t | pieces], done}}
+                end
+
+              _ ->
+                {:cont, {:cont, pieces, done}}
+            end
+
+          _ ->
+            {:cont, {:cont, pieces, done}}
+        end
     end
   end
 
-  defp sse_line(_line, pieces, _emit), do: pieces
+  defp sse_line(_line, acc, _emit), do: {:cont, acc}
 
   defp request(message, context, opts, stream?) do
     base = Keyword.fetch!(opts, :base_url) |> String.trim_trailing("/")

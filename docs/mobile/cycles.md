@@ -260,3 +260,14 @@ Android 에뮬레이터는 쓰지 않았다(필수 아님). 실제 AppFunctions 
 6. 페어링 상태를 앱에 저장(재시작 후 재사용).
 7. 업스트림 제안: AI Catalog에 모바일 카드 서명 프로필 재사용 사례, MCP-3과 증명 결과 연결.
 
+## v0.4.1: 실습·테스트·실측
+
+v0.4.0을 기준으로 다음을 했다.
+
+- 처음 보는 개발자용 실습 문서([docs/hands-on](../hands-on/README.md))를 쓰고 처음부터 따라 했다. 명령줄 기기, Android 에뮬레이터, iOS 시뮬레이터에서 해 봤다.
+- 그 흐름을 자동화했다(`examples/mobile/hands_on/run.sh`, CI).
+- 실패 경로 테스트를 보강했다(`test/uapg/mobile/failure_paths_test.exs`). 대상은 만료·재사용된 proof, 잘못된 서명, 교체 전 키, 끊긴 스트림이다.
+- 호스트와 llm-os 게스트에서 게이트웨이를 실측했다([bench](../../bench/README.md)).
+
+찾은 것과 제안은 [measurements.md](measurements.md)에 있다. 가장 큰 발견은 `:httpc`가 chunked 스트림을 끝까지 모아서 넘기던 문제다. 0.4.0의 스트리밍은 vLLM·llm-os 앞에서 실제로는 흐르지 않았다. 실측은 위 개선 목록 5번(`did.json` 캐시)에 근거를 더했다. announce 시간의 대부분이 사이트 파일 가져오기였다.
+

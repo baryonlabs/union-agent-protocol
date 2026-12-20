@@ -3,7 +3,8 @@
 #   iex -S mix run examples/mobile/dev_gateway.exs [--port 4040] [--host 0.0.0.0]
 #       [--llm http://127.0.0.1:18080/v1 --model MODEL]
 #       [--attestation off|optional|required] [--allow-software]
-#       [--android-root ROOT.pem]
+#       [--android-root ROOT.pem] [--code-file FILE]
+#       [--sites DIR] [--require-signed] [--script FILE.exs]
 #
 # Prints a pairing code. In iex, the hub is `DevHub`:
 #
@@ -22,6 +23,15 @@
 # accepts software-level Android keys. `Hub.devices(DevHub)` shows what each
 # device's attestation proved, or why it failed.
 #
+# `--sites DIR` stands in for the websites cards name in `domains`: the
+# gateway serves `DIR/<host>/.well-known/*` at `/sites/<host>/.well-known/*`
+# and looks there (instead of `https://<host>`) for `assetlinks.json`,
+# `apple-app-site-association` and `did.json`, so signed cards (spec §3.2)
+# and verified domains work offline. `--require-signed` rejects unsigned
+# cards. `--code-file FILE` also writes the pairing code to FILE.
+# `--script FILE.exs` runs FILE once the gateway is up (with `DevHub`,
+# `endpoint` and `code` bound) and exits with its result: `:ok` is 0.
+#
 # Development only: plain HTTP, and `--host 0.0.0.0` exposes it to your LAN
 # (needed for a phone or the Android emulator, which reaches the host at
 # 10.0.2.2). Put a TLS reverse proxy in front for anything else.
@@ -39,7 +49,11 @@ alias Uapg.Mobile.Hub
       wait_s: :integer,
       attestation: :string,
       allow_software: :boolean,
-      android_root: :string
+      android_root: :string,
+      code_file: :string,
+      sites: :string,
+      require_signed: :boolean,
+      script: :string
     ]
   )
 
@@ -58,7 +72,10 @@ attestation = [
   android_roots: Uapg.Mobile.Attestation.google_roots() ++ extra_roots
 ]
 
-{:ok, _} = Hub.start_link(name: DevHub, attestation: attestation)
+# Unlinked: under `iex -S mix run` this script's process exits once the
+# script is done, and a linked supervisor (Bandit) would exit with it.
+{:ok, hub} = Hub.start_link(name: DevHub, attestation: attestation)
+Process.unlink(hub)
 
 agents =
   case opts[:llm] do
@@ -76,36 +93,85 @@ agents =
       }
   end
 
-{:ok, _} =
+defmodule DevGateway.Sites do
+  @moduledoc false
+  # Serves DIR/<host>/.well-known/<file> at /sites/<host>/.well-known/<file>;
+  # everything else goes to the mobile endpoint.
+  @behaviour Plug
+  import Plug.Conn
+
+  def init(opts), do: opts
+
+  def call(%Plug.Conn{method: "GET", path_info: ["sites", host, ".well-known", file]} = conn, o) do
+    path = Path.join([o[:dir] || "/nonexistent", host, ".well-known", file])
+
+    if (o[:dir] && host =~ ~r/^[a-z0-9.-]+$/) and file =~ ~r/^[a-z0-9.-]+$/ and
+         File.regular?(path) do
+      conn |> put_resp_content_type("application/json") |> send_resp(200, File.read!(path))
+    else
+      send_resp(conn, 404, "")
+    end
+  end
+
+  def call(conn, o), do: Uapg.Mobile.Plug.call(conn, o[:rpc])
+end
+
+base = "http://#{:inet.ntoa(ip)}:#{port}"
+local = "http://127.0.0.1:#{port}"
+
+announce =
+  case opts[:sites] do
+    nil -> []
+    _dir -> [resolve: &(local <> "/sites/" <> &1), timeout: 2_000]
+  end ++ [require_signed: opts[:require_signed] || false]
+
+rpc = Uapg.Mobile.Plug.init(hub: DevHub, agents: agents, announce: announce)
+
+{:ok, listener} =
   Bandit.start_link(
-    plug: {Uapg.Mobile.Plug, hub: DevHub, agents: agents},
+    plug: {DevGateway.Sites, dir: opts[:sites] && Path.expand(opts[:sites]), rpc: rpc},
     ip: ip,
     port: port,
     startup_log: false
   )
 
+Process.unlink(listener)
+
 {:ok, code} = Hub.create_pairing(DevHub)
-IO.puts("UAPG dev gateway on http://#{:inet.ntoa(ip)}:#{port}/uapg/mobile/rpc")
+IO.puts("UAPG dev gateway on #{base}/uapg/mobile/rpc")
 IO.puts("pairing code: #{code}  (agents: #{Enum.join(Map.keys(agents), ", ")})")
 
-case opts[:e2e] do
-  nil ->
+IO.puts(
+  "attestation: #{attestation[:mode]}" <>
+    if(opts[:sites], do: ", sites: #{opts[:sites]}", else: "")
+)
+
+if opts[:code_file], do: File.write!(opts[:code_file], code)
+
+case {opts[:e2e], opts[:script]} do
+  {nil, script} when is_binary(script) ->
+    binding = [endpoint: "#{local}/uapg/mobile/rpc", code: code]
+    {result, _} = Code.eval_string(File.read!(script), binding, file: script)
+    System.halt(if result == :ok, do: 0, else: 1)
+
+  {nil, nil} ->
     unless IEx.started?(), do: Process.sleep(:infinity)
 
-  file ->
+  {file, _} ->
     File.write!(file, code)
-    cap = "android:dev.baryonlabs.uapg_notes#createNote"
+    # The notes app announces itself per platform (uapg_bridge notes_card.dart).
+    notes_refs = ["android:dev.baryonlabs.uapg_notes", "ios:ABCDE12345.dev.baryonlabs.uapgNotes"]
 
-    device =
+    {device, app_ref} =
       Enum.find_value(1..((opts[:wait_s] || 10) * 10), fn _ ->
         Process.sleep(100)
 
         Enum.find_value(Hub.devices(DevHub), fn d ->
-          if Enum.any?(d.apps, fn {ref, _} -> ref == "android:dev.baryonlabs.uapg_notes" end),
-            do: d.device_id
+          Enum.find_value(d.apps, fn {ref, _} -> if ref in notes_refs, do: {d.device_id, ref} end)
         end)
       end) || raise "no device announced the notes card"
 
+    cap = app_ref <> "#createNote"
     {:ok, task} = Hub.invoke(DevHub, device, cap, %{"title" => "우유 사기"})
     {:ok, done} = Hub.await(DevHub, task.id, 60_000)
     {:ok, receipt} = Hub.receipt(DevHub, task.id)

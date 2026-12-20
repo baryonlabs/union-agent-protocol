@@ -6,7 +6,47 @@ Tags and GitHub Releases are made only on commits merged to `main`, on the owner
 
 ## [Unreleased]
 
-## [0.4.0] - unreleased (mobile extension, cycle 3)
+## [0.4.1] - unreleased (hands-on, tests, measurements)
+
+### Added
+
+- Hands-on guide, `docs/hands-on/README.md` (Korean): gateway, command-line device, agent list/send, streaming, invocation with a signed receipt, key rotation and re-pairing, signed cards, attestation, then the Android emulator and the iOS simulator. `examples/mobile/hands_on/run.sh` runs steps 1–9 and is part of CI.
+- A command-line device, `examples/mobile/uapg_bridge/bin/uapg.dart` (`pair`, `status`, `agents`, `ask`, `stream`, `announce`, `serve`, `rotate`, `bye`). It keeps its state in a file.
+- `examples/mobile/sign_card.exs`: signs a card as `did:web:<domain>` and writes `did.json` / `assetlinks.json` for `dev_gateway.exs --sites DIR`.
+- `dev_gateway.exs`: `--sites DIR` (serves stand-in `.well-known` files, so signed cards and verified domains work offline), `--require-signed`, `--code-file`, `--script FILE.exs`.
+- Failure-path tests (`test/uapg/mobile/failure_paths_test.exs`):
+  - request proofs: expired, from the future, replayed, wrong method/URL/token/body, bad signature
+  - receipts: wrong key, hash, invocation, age or decision
+  - the key and token from before a rotation or re-pairing
+  - streams: the device hangs up, the upstream drops, the upstream ends without `[DONE]`, and deltas arriving as they are produced
+- Benchmark, `bench/`: a bench gateway and a client measuring:
+  - proof and receipt signing and verification, card verification
+  - pairing, `agent.send`, streaming (first delta, total, throughput), key rotation and signed-card announce round trips
+  - memory and processes against the number of devices holding a long poll
+  - `bench/llmos/` runs the gateway inside llm-os (Asterinas + BEAM) under QEMU
+  - results, with machine, versions, iteration counts, median and p95, are in `bench/README.md` and `bench/results/`
+- `docs/mobile/measurements.md`: what the hands-on, the tests and the measurements found, and proposals (cache `did.json` / `assetlinks.json`, file-descriptor limits, llm-os network issues).
+- The device integration test also chats with the gateway's agent; `device_e2e.sh` starts a stand-in LLM for it.
+
+### Changed
+
+- Spec (draft 0.3, clarifications):
+  - §6.2: announce `reasons` are short snake_case strings.
+  - §6.5: a stream whose source ends early ends with an error, and a device closing the stream stops the agent.
+- Announce `reasons` are now plain strings (`"bad_signature"`, `"not_attested"`) instead of inspected Elixir terms.
+- `Uapg.Mobile.Agent`: a streaming agent's `emit` returns `:ok | {:error, term}`; on an error the agent stops.
+- `examples/mobile/llm_stub.py` speaks HTTP/1.1 with a chunked body (like vLLM and llm-os) and takes `--delay` and `--words`. It prints its address on start.
+
+### Fixed
+
+- Streaming did not stream. `Uapg.HTTP.stream_post/6` used `:httpc`, which holds a chunked response body until the end, and loses it if the connection drops. So `mobile/agent.delta` events from `OpenAICompat` arrived all at once after the reply. It is now a small HTTP/1.1 client over `:gen_tcp` / `:ssl` that hands each chunk on as it arrives.
+- A device closing a streamed `agent.send` crashed the request process with a `MatchError`, and the agent kept going.
+- An upstream stream that ended without `[DONE]` or a `finish_reason` was taken as a complete reply; it is now error -32006.
+- `iex -S mix run examples/mobile/dev_gateway.exs` lost its HTTP listener as soon as the script finished.
+- `device_e2e.sh` waited only for the Android card, so it failed on iOS. The integration test failed on small screens, where the keyboard covered the log.
+- iOS simulator debug builds failed in `lipo -verify_arch` on some Macs; `Debug.xcconfig` builds `arm64` only for the simulator (delete that line on an Intel Mac).
+
+## [0.4.0] - 2026-12-20 (mobile extension, cycle 3)
 
 ### Added
 

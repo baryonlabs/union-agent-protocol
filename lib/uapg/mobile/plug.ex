@@ -149,7 +149,10 @@ if Code.ensure_loaded?(Plug) do
           "params" => %{"text" => text, "contextId" => context_id}
         }
 
-        chunk(conn, "data: " <> JSON.encode!(note) <> "\n\n")
+        case chunk(conn, "data: " <> JSON.encode!(note) <> "\n\n") do
+          {:ok, _} -> :ok
+          {:error, _} = e -> e
+        end
       end
 
       final =
@@ -169,7 +172,8 @@ if Code.ensure_loaded?(Plug) do
             }
         end
 
-      {:ok, conn} = chunk(conn, "data: " <> JSON.encode!(final) <> "\n\n")
+      # The device may have gone; there is no one left to tell.
+      _ = chunk(conn, "data: " <> JSON.encode!(final) <> "\n\n")
       halt(conn)
     end
 
@@ -288,6 +292,17 @@ if Code.ensure_loaded?(Plug) do
 
     defp authed(_m, _p, _device_id, _o), do: {:error, -32601, "Method not found"}
 
+    # Reasons on the wire are short strings: `not_attested`,
+    # `bad_signature`, `missing: app` (spec §6.2). A signature failure is
+    # reported by its cause (`bad_signature`, `expired`, ...).
+    defp reason({:bad_signature, why}) when is_atom(why), do: Atom.to_string(why)
+    defp reason(r) when is_atom(r), do: Atom.to_string(r)
+    defp reason({k, v}) when is_atom(k), do: "#{k}: #{reason_value(v)}"
+    defp reason(r), do: inspect(r)
+
+    defp reason_value(v) when is_binary(v) or is_atom(v) or is_number(v), do: to_string(v)
+    defp reason_value(v), do: inspect(v)
+
     defp announced(r) do
       result = %{
         "accepted" =>
@@ -304,7 +319,7 @@ if Code.ensure_loaded?(Plug) do
         "rejected" =>
           for(
             x <- r.rejected,
-            do: %{"appRef" => x.app_ref, "reasons" => Enum.map(x.reasons, &inspect/1)}
+            do: %{"appRef" => x.app_ref, "reasons" => Enum.map(x.reasons, &reason/1)}
           )
       }
 

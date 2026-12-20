@@ -3,7 +3,7 @@ description: >-
   Reference bridge for the UAPG Mobile Extension (draft 0.2): pairs a mobile
   app with a UAPG gateway, announces its Mobile App Card, runs invocations,
   signs requests and approval receipts with a device key.
-version: 0.3.0
+version: 0.4.1
 publish_to: none
 repository: https://github.com/baryonlabs/union-agent-protocol
 
