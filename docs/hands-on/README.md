@@ -340,7 +340,7 @@ DEVICE="iPhone 17" ENDPOINT=http://127.0.0.1:4041/uapg/mobile/rpc examples/mobil
 | `pair`가 `gateway error -32002: Pairing code invalid, used or expired` | 코드는 한 번만, 10분 안에 쓸 수 있습니다. 틀린 코드를 여러 번 넣으면 잠시 `Too many pairing attempts`가 납니다. iex에서 `Hub.create_pairing(DevHub)`로 새로 만드세요. |
 | 서명된 카드가 `trust: "unverified"` | 게이트웨이를 `--sites`와 함께 띄우지 않았거나, `sign_card.exs`의 `--sites`와 다른 디렉터리를 줬습니다. |
 | zsh에서 `$UAPG …`가 `no such file or directory: dart run bin/uapg.dart …` | zsh는 따옴표 없는 변수를 단어로 나누지 않습니다. `bash`에서 하거나, zsh라면 `${=UAPG}`라고 씁니다. |
-| `stream`이 끝에 한꺼번에 찍힘 | 0.4.0까지의 게이트웨이는 chunked 응답을 끝까지 모았다가 넘겼습니다(`:httpc`). 0.4.1에서 고쳤습니다. CHANGELOG를 참고하세요. |
+| `stream`이 끝에 한꺼번에 찍힘 | 0.4.0까지의 게이트웨이(`:httpc`)는 chunked 응답의 첫 조각을 다음 조각이 올 때까지 붙잡았습니다. 조각이 하나뿐이면 끝에 가서야 나갑니다. 0.4.1에서 고쳤습니다. CHANGELOG를 참고하세요. |
 
 ## 이 문서를 확인한 기록
 

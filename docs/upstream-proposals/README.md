@@ -20,4 +20,6 @@
 | [ucp.md](ucp.md) | 아직 없음 | — |
 | [ap2.md](ap2.md) | 아직 없음 | — |
 
+주인이 직접 올릴 제출 초안(영어 본문, 한국어 요약, 올릴 곳·기여 규칙·근거 링크)은 [drafts/](drafts/README.md)에 있다. MCP #3589 댓글, Erlang/OTP `:httpc` 버그 리포트, AG-UI `auth_required` 제안이다. 아직 아무것도 게시하지 않았다.
+
 근거의 파일 경로는 `upstream/<protocol>/` 아래 고정 커밋 기준이다(`upstream/manifest.tsv`, `git submodule status`).

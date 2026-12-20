@@ -44,11 +44,12 @@ defmodule Uapg.HTTP do
   # `{:halted, acc}`, or `{:error, reason}`. `:timeout` bounds the whole
   # exchange.
   #
-  # Not :httpc: in stream mode it holds a chunked body back until the
-  # response has ended, so the first reply text from a chunked server (vLLM,
-  # llm-os) would arrive with the last. This speaks HTTP/1.1 over
-  # :gen_tcp / :ssl, one request per connection, and hands on each chunk as
-  # it is complete.
+  # Not :httpc: in stream mode, a chunk that arrives in the same read as the
+  # response headers is held until the next chunk arrives, and is lost if the
+  # connection drops first (bench/httpc_chunk_lag.escript). So the first
+  # reply text from a chunked server (vLLM, llm-os) would arrive late. This
+  # speaks HTTP/1.1 over :gen_tcp / :ssl, one request per connection, and
+  # hands on each chunk as it is complete.
   @spec stream_post(String.t(), [{String.t(), String.t()}], binary(), keyword(), acc, (binary(),
                                                                                        acc ->
                                                                                          acc
